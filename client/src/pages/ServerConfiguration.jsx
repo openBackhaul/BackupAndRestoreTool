@@ -137,9 +137,6 @@ export default function ServerConfiguration() {
     if (!newServerData["password-at-file-server"]) {
       errors.push("SFTP Password is required");
     }
-    if (!newServerData["ssh-key"]) {
-      errors.push("SSH Key is required");
-    }
 
     return errors;
   };

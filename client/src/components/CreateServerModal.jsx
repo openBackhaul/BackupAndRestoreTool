@@ -103,8 +103,7 @@ const CreateServerModal = ({
               </div>
               <div className="mb-3">
                 <label className="form-label">
-                  SSH Key
-                  <span className="text-danger">*</span>
+                  SSH Key (Optional)
                 </label>
                 <input
                   type="text"
@@ -156,7 +155,6 @@ const CreateServerModal = ({
               onClick={handleAddServer}
               disabled={
                 !newServerData["serverName"] ||
-                !newServerData["ssh-key"] ||
                 !newServerData["password-at-file-server"] ||
                 !newServerData["username-at-file-server"] ||
                 !newServerData["destination-url"] ||

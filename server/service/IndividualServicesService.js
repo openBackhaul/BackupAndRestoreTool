@@ -145,7 +145,7 @@ exports.abortBackupJobById = async function (jobId, user) {
  **/
 exports.bequeathYourDataAndDie = function (body, user, originator, xCorrelator, traceIndicator, customerJourney, operationServerName) {
   return new Promise(async function (resolve, reject) {
-     try {
+    try {
       let newApplicationName = body["new-application-name"];
       let newReleaseNumber = body["new-application-release"];
       let newAddress = body["new-application-address"];
@@ -765,11 +765,11 @@ exports.listLatestBackupsMetadataInGui = function (body) {
         }
         response = await restoreService.mapSummaryResponseToSchema(response)
         response["latest-backups-metadata-of-device"] = response["latest-backups-metadata-of-device"].sort((a, b) => {
-        if (!a["backup-time"] && !b["backup-time"]) return 0;
-        if (!a["backup-time"]) return 1;
-        if (!b["backup-time"]) return -1;
-        return new Date(b["backup-time"]) - new Date(a["backup-time"]);
-      });
+          if (!a["backup-time"] && !b["backup-time"]) return 0;
+          if (!a["backup-time"]) return 1;
+          if (!b["backup-time"]) return -1;
+          return new Date(b["backup-time"]) - new Date(a["backup-time"]);
+        });
         return resolve(response);
 
       } else {
@@ -919,8 +919,10 @@ exports.listScheduledBackupsInGui = function (filters) {
           if (!a.createdTime) return 1;
           if (!b.createdTime) return -1;
           return new Date(b.createdTime) - new Date(a.createdTime);
-        });      response.totalRecords = result.totalRecords;
+        });
+      response.totalRecords = result.totalRecords;
       response = await utility.modifyJsonObjectKeysToKebabCase(response);
+      // console.log('List of scheduled backups:', JSON.stringify(response));
       return resolve(response);
     } catch (error) {
       return reject(error);
@@ -981,22 +983,22 @@ exports.regardBackupSchedule = function (body, headers) {
       const { client: backupClient, indexAlias: backupIndexAlias } = await getEsContext(ES_UUID_SUFFIX.BACKUP);
       body = utility.convertKebabCaseToCamelCase(body);
       const { devicesApplicable, startDate, runAtTime, timeZone, dayOfWeek, dayOfMonth, runOnceAt } = body;
-      let start = new Date(startDate);
-      start.setHours(
-        new Date().getHours(),
-        new Date().getMinutes(),
-        new Date().getSeconds()
-      );
+
       body.scheduleId = await backupScheduleService.generateScheduleId();
       body.status = 'SCHEDULED';
       let recurrenceRule, nextDate;
+
       if (runAtTime) {
-        const { rule, nextDate } = await backupScheduleService.findRuleNextRun(runAtTime, timeZone, dayOfWeek, dayOfMonth);
+        const { rule, nextDate: calculatedNextDate } = await backupScheduleService.findRuleNextRun(runAtTime, timeZone, dayOfWeek, dayOfMonth);
         console.log('runAtTime res', rule);
-        recurrenceRule = { rule: rule, start: start };
-        body.nextRunTime = nextDate;
+        if (!rule) {
+          throw new Error(`Failed to generate recurrence rule for runAtTime: ${runAtTime}`);
+        }
+        recurrenceRule = rule;
+        body.nextRunTime = calculatedNextDate;
+        console.log(`Schedule nextRunTime set to: ${calculatedNextDate}`);
       }
-      // Object.assign(body, utility.addAuditInfo(user, created=true));
+
       body.createdByUser = headers.user;
       body.createdTime = new Date().toISOString();
       const indexResp = await backupClient.index({
@@ -1006,13 +1008,17 @@ exports.regardBackupSchedule = function (body, headers) {
       });
       const resultScheduleId = (indexResp.body ?? indexResp)._id;
       console.log(`Backup schedule indexed: ${resultScheduleId}`);
+
       const execTrigger = runOnceAt ? new Date(runOnceAt) : recurrenceRule;
       if (!execTrigger) {
         throw new Error('No valid scheduling trigger (rule or runOnceAt) provided.');
       }
+
+      console.log(`Creating schedule job for ${resultScheduleId} with trigger type: ${execTrigger instanceof Date ? 'Date' : 'RecurrenceRule'}`);
       backupScheduleService.createJob(resultScheduleId, execTrigger, body, headers);
       resolve({ scheduleId: resultScheduleId });
     } catch (error) {
+      console.error(`Error in regardBackupSchedule: ${error.message}`);
       reject(error);
     }
   });
@@ -1236,7 +1242,7 @@ exports.restoreABackupOfDevice = function (body, headers) {
       // validation 4
       if (!error) {
         let { isDeviceReady, message } = await restoreService.checkIfDeviceActive(mountName);
-        if(!isDeviceReady) {
+        if (!isDeviceReady) {
           error = {
             status: 500,
             message
@@ -1713,7 +1719,7 @@ exports.updateBackupScheduleById = function (body, headers) {
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.BACKUP);
       body = utility.convertKebabCaseToCamelCase(body);
       const doc = await backupScheduleService.getScheduleDoc(body.scheduleId);
-      if (!doc) throw new Error(`Backup doc not found for scheduleId ${scheduleId}`);
+      if (!doc) throw new Error(`Backup doc not found for scheduleId ${body.scheduleId}`);
       const resultScheduleId = doc.scheduleId;
       const runAtTime = body.runAtTime || doc.runAtTime;
       const runOnceAt = body.runOnceAt || doc.runOnceAt;
@@ -1721,17 +1727,17 @@ exports.updateBackupScheduleById = function (body, headers) {
       const dayOfWeek = body.dayOfWeek || doc.dayOfWeek;
       const dayOfMonth = body.dayOfMonth || doc.dayOfMonth;
       let recurrenceRule;
+
       Object.assign(body, utility.addAuditInfo(headers.user));
+
       if (runAtTime) {
         const { rule, nextDate } = await backupScheduleService.findRuleNextRun(runAtTime, timeZone, dayOfWeek, dayOfMonth);
-        let start = new Date(doc.startDate);
-        start.setHours(
-          new Date().getHours(),
-          new Date().getMinutes(),
-          new Date().getSeconds()
-        );
-        recurrenceRule = { rule: rule, start: start };
+        if (!rule) {
+          throw new Error(`Failed to generate recurrence rule for runAtTime: ${runAtTime}`);
+        }
+        recurrenceRule = rule;
         body.nextRunTime = nextDate;
+        console.log(`Schedule nextRunTime updated to: ${nextDate}`);
       }
 
       const executionTime = runOnceAt
@@ -1761,6 +1767,7 @@ exports.updateBackupScheduleById = function (body, headers) {
         if (!execTrigger) {
           throw new Error('No valid scheduling trigger (rule or runOnceAt) provided.');
         }
+        console.log(`Updating schedule job for ${resultScheduleId} with trigger type: ${execTrigger instanceof Date ? 'Date' : 'RecurrenceRule'}`);
         responseBody = await backupScheduleService.getScheduleDoc(resultScheduleId);
         if (responseBody) {
           backupScheduleService.createJob(resultScheduleId, execTrigger, responseBody, headers);

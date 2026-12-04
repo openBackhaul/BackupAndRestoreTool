@@ -39,13 +39,30 @@ export default function NERestoreJobDetails() {
     { key: "COMPLETED", label: "Completed", icon: "bi-trophy" },
   ];
 
-  const STEP_SKIP_MAP = {
-    "ml6352":  { APPLY_RESTORE: true, CONFIRM_RESTORE: true },
-    "mltn":    { APPLY_RESTORE: false, CONFIRM_RESTORE: true },
-    "ml6600":  { APPLY_RESTORE: false, CONFIRM_RESTORE: true },
-    "rtn950":  { APPLY_RESTORE: true,  CONFIRM_RESTORE: false },
-    "rtn905":  { APPLY_RESTORE: true,  CONFIRM_RESTORE: false },
-    "rtn380a": { APPLY_RESTORE: true,  CONFIRM_RESTORE: false },
+  // Applicable restore steps per vendor / NE model:
+  // - SIAE (all models): DB Restore only (skips APPLY_RESTORE, CONFIRM_RESTORE)
+  // - Ericsson ML6352: DB Restore only (skips APPLY_RESTORE, CONFIRM_RESTORE)
+  // - Ericsson ML6600 & MLTN: DB Restore -> DB Apply (skips CONFIRM_RESTORE)
+  // - Huawei (all models, e.g. RTN950, RTN905, RTN380, RTN380AX, RTN380H): DB Restore -> DB Confirm (skips APPLY_RESTORE)
+  const getSkipRules = (jobData) => {
+    const vendor = (jobData?.["vendor"] || "").toLowerCase().trim();
+    const normalizedModel = (jobData?.["model"] || "")
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "");
+
+    if (vendor === "siae" || /ags|alc|alfo/.test(normalizedModel)) {
+      return { APPLY_RESTORE: true, CONFIRM_RESTORE: true };
+    }
+    if (vendor === "huawei" || normalizedModel.includes("rtn")) {
+      return { APPLY_RESTORE: true, CONFIRM_RESTORE: false };
+    }
+    if (normalizedModel.includes("6352")) {
+      return { APPLY_RESTORE: true, CONFIRM_RESTORE: true };
+    }
+    if (normalizedModel.includes("6600") || normalizedModel.includes("mltn") || normalizedModel.includes("minilinktn")) {
+      return { APPLY_RESTORE: false, CONFIRM_RESTORE: true };
+    }
+    return {};
   };
 
   const loadFullJobDetails = async () => {
@@ -74,15 +91,14 @@ export default function NERestoreJobDetails() {
     if (mountName) {
       loadFullJobDetails();
     }
-  }, [mountName]);
+  }, [mountName, restoreJobId]);
 
   const computeStepStates = (job) => {
-    if (!job) return ALL_RESTORE_STEPS.map((s) => ({ ...s, state: "grey" }));
+    if (!job) return ALL_RESTORE_STEPS.map((s) => ({ ...s, state: "grey", skipped: false }));
 
-    const status = job["device-restore-status"]
-    const currentStep = job["current-restore-step"]
-    const model = (job["model"] || "").toLowerCase();
-    const skipRules = STEP_SKIP_MAP[model] || {};
+    const status = job["device-restore-status"];
+    const currentStep = job["current-restore-step"];
+    const skipRules = getSkipRules(job);
 
     const stepKeys = ALL_RESTORE_STEPS.map(s => s.key);
     const currentIdx = stepKeys.indexOf(currentStep);
@@ -92,26 +108,26 @@ export default function NERestoreJobDetails() {
 
       if(step.key === "PRE_CHECKS"){
         if(status==="FAILED" && currentIdx === -1){
-          return {...step, state:"red"}
+          return {...step, state:"red", skipped: false}
         }
-        return {...step, state:"green"};
+        return {...step, state:"green", skipped: false};
       }
 
       if(status==="COMPLETED" || currentStep === "COMPLETED"){
-        return {...step, state:isSkipped ?"grey":"green"};
+        return {...step, state:isSkipped ?"grey":"green", skipped: isSkipped};
       }
 
       if(status==="FAILED"){
-        if(idx===currentIdx) return {...step, state:"red"};
-        if(isSkipped) return {...step, state:"grey"};
-        if(idx <currentIdx) return {...step, state:"green"};
-        return {...step, state:"grey"}
+        if(idx===currentIdx) return {...step, state:"red", skipped: isSkipped};
+        if(isSkipped) return {...step, state:"grey", skipped: true};
+        if(idx <currentIdx) return {...step, state:"green", skipped: false};
+        return {...step, state:"grey", skipped: false}
       }
 
-      if(idx===currentIdx) return {...step, state:"yellow"};
-      if(isSkipped) return {...step, state:"grey"};
-      if(idx<currentIdx) return {...step, state:"green"};
-      return {...step, state:"grey"};
+      if(idx===currentIdx) return {...step, state:"yellow", skipped: isSkipped};
+      if(isSkipped) return {...step, state:"grey", skipped: true};
+      if(idx<currentIdx) return {...step, state:"green", skipped: false};
+      return {...step, state:"grey", skipped: false};
     })
   };
 

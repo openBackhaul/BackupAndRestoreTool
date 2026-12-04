@@ -167,8 +167,8 @@ exports.processNotificationSiae = async function (restoreJob, notification) {
 }
 
 exports.processNotificationHuawei = async function (restoreJob, notification) {
+  const { mountName, restoreJobId } = restoreJob || {};
   try {
-    const { mountName, restoreJobId } = restoreJob;
     let currentRestoreStep = restoreJob.currentRestoreStep || undefined;
     let newValue = notification[Object.keys(notification)[0]]["new-value"];
     if (newValue.includes("RESTORE_STATUS_TYPE_FAILED") || newValue.includes("RESTORE_STATUS_TYPE_ABORTING")) {

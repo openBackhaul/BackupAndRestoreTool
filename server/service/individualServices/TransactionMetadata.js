@@ -107,7 +107,7 @@ class TransactionMetadata {
 
         const vendorKey = `${jobId}:${vendor}`;
         const vendorData = this.vendorMap.get(vendorKey);
-        if (!vendorData) {
+        if (vendorData) {
             this.deviceMap.set(key, {
                 scheduleId: vendorData.scheduleId,
                 scheduleName: vendorData.scheduleName,
@@ -270,7 +270,7 @@ transactionMetadata.sendBackupTransactionDataToEatl = async function (type, id) 
             const { headers, log } = metadata;
             const body = buildEatlBodyForBackupTransaction(type, metadata);
             body.endTime = new Date().toISOString();
-            let response = executionAndTraceService.recordServiceRequest(headers.xCorrelator, headers.traceIndicator, headers.user, headers.originator,
+            const response = await executionAndTraceService.recordServiceRequest(headers.xCorrelator, headers.traceIndicator, headers.user, headers.originator,
                 "backup-failure-transaction", 500, body, log);
 
             if (response) {

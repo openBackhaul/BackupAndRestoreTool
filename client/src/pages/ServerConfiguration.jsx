@@ -17,6 +17,7 @@ export default function ServerConfiguration() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newServerData, setNewServerData] = useState({
     serverName: "",
+    vendor: "",
     "destination-url": "",
     "username-at-file-server": "",
     "password-at-file-server": "",
@@ -115,6 +116,9 @@ export default function ServerConfiguration() {
         "Server Name must be letters only (A-Z, a-z), no numbers or special characters",
       );
     }
+    if (!newServerData.vendor) {
+      errors.push("Vendor is required");
+    }
     if (!newServerData["destination-url"]) {
       errors.push("SFTP Destination URL is required");
     } else if (
@@ -136,6 +140,9 @@ export default function ServerConfiguration() {
     }
     if (!newServerData["password-at-file-server"]) {
       errors.push("SFTP Password is required");
+    }
+    if (newServerData.vendor === "Huawei" && !newServerData["ssh-key"]?.trim()) {
+      errors.push("SSH Key is required for Huawei");
     }
 
     return errors;

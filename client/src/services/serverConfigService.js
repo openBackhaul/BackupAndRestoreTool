@@ -51,8 +51,10 @@ export const serverConfigService = {
       "destination-url": serverData["destination-url"],
       "username-at-file-server": serverData["username-at-file-server"],
       "password-at-file-server": serverData["password-at-file-server"],
-      "ssh-key": serverData["ssh-key"],
     };
+    if (serverData["ssh-key"]) {
+      backendPayload["ssh-key"] = serverData["ssh-key"];
+    }
     if (serverData["retention-period"]) {
       backendPayload["retention-period"] = serverData["retention-period"];
     }

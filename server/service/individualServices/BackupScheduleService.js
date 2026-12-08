@@ -24,26 +24,87 @@ exports.generateJobId = async function () {
 
 exports.findRuleNextRun = async function (execTime, timezone, dayofweek, dayofmonth) {
   try {
+    console.log(`findRuleNextRun called with: execTime=${execTime}, timezone=${timezone}, dayofweek=${dayofweek}, dayofmonth=${dayofmonth}`);
+
+    if (!execTime) {
+      console.error('execTime is required but not provided');
+      return { rule: null, nextDate: null };
+    }
+
     const rule = new schedule.RecurrenceRule();
     const weekDays = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    if (execTime) {
-      const timeSplit = execTime.split(':');
-      rule.hour = Number(timeSplit[0]);
-      rule.minute = Number(timeSplit[1]);
-    };
-    if (timezone) { rule.tz = timezone };
-    if (dayofweek) { rule.dayOfWeek = weekDays.indexOf(dayofweek) };
-    if (dayofmonth) { rule.date = dayofmonth };
+
+    // Parse execution time (HH:MM format)
+    const timeSplit = execTime.split(':');
+    if (timeSplit.length !== 2) {
+      console.error(`Invalid execTime format: ${execTime}. Expected HH:MM`);
+      return { rule: null, nextDate: null };
+    }
+
+    rule.hour = Number(timeSplit[0]);
+    rule.minute = Number(timeSplit[1]);
+
+    if (isNaN(rule.hour) || isNaN(rule.minute)) {
+      console.error(`Invalid hour/minute values: hour=${rule.hour}, minute=${rule.minute}`);
+      return { rule: null, nextDate: null };
+    }
+
+    console.log(`Rule created with hour=${rule.hour}, minute=${rule.minute}`);
+
+    // Set timezone if provided
+    if (timezone) {
+      rule.tz = timezone;
+      console.log(`Timezone set to: ${timezone}`);
+    }
+
+    // Set day of week for weekly schedules
+    if (dayofweek) {
+      const dayIndex = weekDays.indexOf(dayofweek);
+      if (dayIndex === -1) {
+        console.error(`Invalid dayOfWeek: ${dayofweek}. Must be one of: ${weekDays.join(', ')}`);
+        return { rule: null, nextDate: null };
+      }
+      rule.dayOfWeek = dayIndex;
+      console.log(`Day of week set to: ${dayofweek} (index=${dayIndex})`);
+    }
+
+    // Set day of month for monthly schedules
+    if (dayofmonth) {
+      rule.date = Number(dayofmonth);
+      if (isNaN(rule.date)) {
+        console.error(`Invalid dayOfMonth: ${dayofmonth}. Must be a number`);
+        return { rule: null, nextDate: null };
+      }
+      console.log(`Day of month set to: ${rule.date}`);
+    }
+
+    console.log(`Complete rule object: ${JSON.stringify(rule)}`);
+
+    // Create a temporary job to calculate next invocation
     const tmpJob = schedule.scheduleJob(rule, function () {
       console.log('Generating Next Run Schedule');
     });
-    const nextDate = tmpJob.nextInvocation().toISOString();
-    console.log('Next Run Date:', nextDate);
+
+    if (!tmpJob) {
+      console.error('Failed to create temporary job for rule calculation');
+      return { rule: null, nextDate: null };
+    }
+
+    const nextInvocation = tmpJob.nextInvocation();
+    if (!nextInvocation) {
+      console.error('Failed to calculate next invocation for rule');
+      tmpJob.cancel();
+      return { rule: null, nextDate: null };
+    }
+
+    const nextDate = nextInvocation.toISOString();
+    console.log(`Next Run Date calculated: ${nextDate}`);
     tmpJob.cancel();
+
     return { rule, nextDate };
   }
   catch (error) {
-    console.log(error);
+    console.error(`Error in findRuleNextRun: ${error.message}`, error);
     return { rule: null, nextDate: null };
   }
 }
@@ -51,32 +112,67 @@ exports.findRuleNextRun = async function (execTime, timezone, dayofweek, dayofmo
 
 exports.createJob = function (scheduleId, ruleOrDate, scheduleBody, headers) {
   try {
+    console.log(`createJob called for scheduleId=${scheduleId}`);
+    console.log(`Trigger type: ${ruleOrDate instanceof Date ? 'Date' : (ruleOrDate instanceof schedule.RecurrenceRule ? 'RecurrenceRule' : 'Unknown')}`);
+    console.log(`Trigger details: ${JSON.stringify(ruleOrDate)}`);
+
     if (schedule.scheduledJobs[scheduleId]) {
       console.log(`Canceling existing job: ${scheduleId}`);
       schedule.scheduledJobs[scheduleId].cancel();
     }
-    const dailyUpdateJob = schedule.scheduleJob(scheduleId, ruleOrDate, async function () {
-      console.log(`Schedule fired: ${scheduleId} at ${DateTime.now().toUTC().toISO()}`);
-      console.log(JSON.stringify(ruleOrDate, null, 2));
-      const jobId = await exports.createJobEs(scheduleId, scheduleBody.scheduleName, headers);
-      exports.createJobNesExecution(jobId, scheduleBody, [], headers);
-      let backupBody = {};
-      const currentTime = DateTime.now().toUTC().toISO();
-      backupBody.lastRunTime = currentTime;
-      backupBody.lastModifiedTime = currentTime;
-      console.log('CHECK DATE', Object.getPrototypeOf(ruleOrDate), (ruleOrDate instanceof Date), (ruleOrDate instanceof schedule.RecurrenceRule), ruleOrDate.constructor.name);
-      if (!(ruleOrDate instanceof Date)) {
-        let nextInvocation = new Date(dailyUpdateJob.nextInvocation()).toISOString();
-        console.log('nextInvocation is ', nextInvocation);
-        backupBody.nextRunTime = nextInvocation;
+
+    // Extract the actual trigger if it's wrapped in an object
+    let actualTrigger = ruleOrDate;
+    if (ruleOrDate && typeof ruleOrDate === 'object' && !(ruleOrDate instanceof Date) && !(ruleOrDate instanceof schedule.RecurrenceRule)) {
+      // If it's an object with 'rule' property, extract the rule
+      if (ruleOrDate.rule) {
+        console.log(`Extracted rule from trigger object`);
+        actualTrigger = ruleOrDate.rule;
+      } else {
+        console.error(`Invalid trigger object structure: ${JSON.stringify(ruleOrDate)}`);
+        return;
       }
-      await exports.updateJobAndNes(
-        ES_UUID_SUFFIX.BACKUP,
-        scheduleId,
-        backupBody);
+    }
+
+    console.log(`Scheduling job with final trigger type: ${actualTrigger instanceof Date ? 'Date' : (actualTrigger instanceof schedule.RecurrenceRule ? 'RecurrenceRule' : 'Unknown')}`);
+
+    const dailyUpdateJob = schedule.scheduleJob(scheduleId, actualTrigger, async function () {
+      try {
+        console.log(`Schedule fired: ${scheduleId} at ${DateTime.now().toUTC().toISO()}`);
+        console.log(`Trigger details: ${JSON.stringify(actualTrigger)}`);
+
+        const jobId = await exports.createJobEs(scheduleId, scheduleBody.scheduleName, headers);
+        if (!jobId) {
+          console.error(`createJobEs failed to return jobId for schedule ${scheduleId}`);
+          return;
+        }
+        await exports.createJobNesExecution(jobId, scheduleBody, [], headers);
+
+        let backupBody = {};
+        const currentTime = DateTime.now().toUTC().toISO();
+        backupBody.lastRunTime = currentTime;
+        backupBody.lastModifiedTime = currentTime;
+
+        console.log('Trigger object check:', Object.getPrototypeOf(actualTrigger), (actualTrigger instanceof Date), (actualTrigger instanceof schedule.RecurrenceRule), actualTrigger.constructor.name);
+
+        if (!(actualTrigger instanceof Date)) {
+          let nextInvocation = new Date(dailyUpdateJob.nextInvocation()).toISOString();
+          console.log('nextInvocation is ', nextInvocation);
+          backupBody.nextRunTime = nextInvocation;
+        }
+
+        await exports.updateJobAndNes(
+          ES_UUID_SUFFIX.BACKUP,
+          scheduleId,
+          backupBody);
+      } catch (scheduleError) {
+        console.error(`Error executing schedule ${scheduleId}:`, scheduleError.message);
+      }
     });
+
+    console.log(`Job successfully scheduled for ${scheduleId}. Next invocation: ${dailyUpdateJob.nextInvocation()}`);
   } catch (error) {
-    console.log(error);
+    console.error(`Error in createJob for schedule ${scheduleId}:`, error.message);
   }
 }
 
@@ -968,16 +1064,24 @@ exports.createJobEs = async function (scheduleId, scheduleName, headers) {
     const { nextDate } = await exports.findRuleNextRun(src.runAtTime, src.timeZone, src.dayOfWeek, src.dayOfMonth);
     let scheduleBody = { status: 'RUNNING' };
     if (src.frequency !== 'ONCE') scheduleBody.nextRunTime = nextDate;
-    await exports.updateJobAndNes(ES_UUID_SUFFIX.BACKUP, scheduleId, scheduleBody);
+    const scheduleUpdateResp = await exports.updateJobAndNes(ES_UUID_SUFFIX.BACKUP, scheduleId, scheduleBody);
+    if (!scheduleUpdateResp?._source) {
+      console.error(`Failed to update schedule ${scheduleId} status to RUNNING. Response: ${JSON.stringify(scheduleUpdateResp)}`);
+    } else {
+      console.log(`Schedule ${scheduleId} status updated to RUNNING successfully`);
+    }
     return (jobResult.body ?? jobResult)._id;
   } catch (error) {
-    await transactionMetadata.updateBackupJob(jobBody.jobId, {
-      log: {
-        message: "Job Initiation Failed", timestamp: new Date().toISOString(), errorMessage: error.message, stage: "JOB"
-      }
-    });
-    await transactionMetadata.sendBackupTransactionDataToEatl("JOB", jobBody.jobId);
-    console.log('createJobEs error:', error);
+    console.error(`createJobEs error for scheduleId ${scheduleId}:`, error.message);
+    if (jobBody?.jobId) {
+      await transactionMetadata.updateBackupJob(jobBody.jobId, {
+        log: {
+          message: "Job Initiation Failed", timestamp: new Date().toISOString(), errorMessage: error.message, stage: "JOB"
+        }
+      });
+      await transactionMetadata.sendBackupTransactionDataToEatl("JOB", jobBody.jobId);
+    }
+    throw error;
   }
 }
 
@@ -1097,7 +1201,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
                 `Mount ${mount.mountName} exceeded timeout, marking as FAILED`
               );
               try {
-                let verifiedJob = await verifyBackupAndResolveFilename({},`${jobId}-${mount.mountName}`)
+                let verifiedJob = await verifyBackupAndResolveFilename({}, `${jobId}-${mount.mountName}`)
                 await processBackupCompleted(verifiedJob, mount.mountName, DateTime.now().toUTC().toISO())
                 /*await exports.updateJobAndNes(
                   ES_UUID_SUFFIX.JOB_WITH_NES,
@@ -1224,9 +1328,14 @@ exports.updateJobAndNes = async function (endPartOfUUID, docId, body, script = n
       };
     }
     const updateResp = await client.update(updateReq);
-    return { statusCode: updateResp.statusCode, _source: updateResp.body.get._source };
+    const responseSource = updateResp.body?.get?._source;
+    if (!responseSource) {
+      console.warn(`Failed to retrieve _source from update response for ${docId}. Response: ${JSON.stringify(updateResp.body)}`);
+    }
+    return { statusCode: updateResp.statusCode, _source: responseSource };
   } catch (error) {
-    console.log(error);
+    console.error(`Error in updateJobAndNes for ${docId}:`, error.message);
+    return { statusCode: error.statusCode || 500, _source: null, error: error.message };
   }
 }
 

@@ -908,18 +908,15 @@ exports.listScheduledBackupsInGui = function (filters) {
     try {
       let response = {}
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.BACKUP);
-      let result = await utility.ReadRecords(client, indexAlias, filters, { useKeyword: true })
+      let result = await utility.ReadRecords(client, indexAlias, filters, {
+            useKeyword: true,
+            sort: [{ createdTime: { order: "desc" } }]
+      });
       if (!filters.export || filters.export !== true) {
         response.page = filters.page;
         response.size = filters.size;
       }
-      response.schedules =
-        result.resultArray.sort((a, b) => {
-          if (!a.createdTime && !b.createdTime) return 0;
-          if (!a.createdTime) return 1;
-          if (!b.createdTime) return -1;
-          return new Date(b.createdTime) - new Date(a.createdTime);
-        });
+      response.schedules = result.resultArray;
       response.totalRecords = result.totalRecords;
       response = await utility.modifyJsonObjectKeysToKebabCase(response);
       // console.log('List of scheduled backups:', JSON.stringify(response));

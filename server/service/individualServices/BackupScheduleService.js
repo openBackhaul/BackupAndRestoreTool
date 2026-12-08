@@ -613,6 +613,78 @@ exports.getFileNameExtension = async function (vendor) {
   }
 };
 
+exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause) {
+  const job = await exports.getJobDoc(jobId);
+  if(!job){
+    throw new Error(`Backup job not found: ${jobId}`);
+  }
+
+  if(job.status === "ABORTED"){
+    return;
+  }
+
+  const {client, indexAlias} = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
+  const timestamp = DateTime.now().toUTC().toISO();
+  const reason = `Mediator connection failed for ${vendor}:` + (cause?.message || "Unknown connection error");
+  
+  // Validate all identifiers before writing any records.
+  const devicesByName = new Map();
+  for(const device of devices){
+    const mountName = device?.["mount-name"];
+    if(typeof mountName !== "string" || !mountName.trim()){
+      throw new Error(`Cannot record backup failure: missing mount-name for ${vendor}`);
+    }
+
+    devicesByName.set(mountName, device);
+  }
+
+  for(const [mountName, device] of devicesByName){
+    const failure = {
+      deviceBackupStatus: "FAILED",
+      retryEligible: true,
+      errorMessage: reason,
+      endTime: timestamp
+    }
+
+    await client.update({
+      index: indexAlias,
+      id: `${jobId}-${mountName}`,
+      retry_on_conflict: 3,
+      refresh: "wait_for",
+      body:{
+        script:{
+          lang: "painless",
+          source: `
+            if (
+              ctx._source.deviceBackupStatus == 'IDLE' || 
+              ctx._source.deviceBackupStatus == 'FAILED'
+            ) {
+              ctx._source.putAll(params.failure)
+            } else {
+              ctx.op = 'noop'
+            }
+          `,
+          params: {failure}
+        },
+
+        // Create a failure record when connection failed
+        // before the normal device record was created.
+        upsert: {
+          jobId,
+          scheduleId: job.scheduleId,
+          mountName,
+          vendor,
+          model: device["device-type"] || "unknown",
+          deviceConnectionStatus: device["connection-status"] || "unknown",
+          startTime: timestamp,
+          retryAttempt: 0,
+          ...failure
+        }
+      }
+    });
+  }
+}
+
 exports.scheduleDeviceJobs = async function (
   devices,
   vendor,
@@ -634,7 +706,28 @@ exports.scheduleDeviceJobs = async function (
   let index = 0;
 
   const sftp = new Client();
-  await sftp.connect(sftpConfig);
+  try {
+    await sftp.connect(sftpConfig);
+  } catch (connectionError) {
+    try {
+      await exports.recordPreExecutionFailure(
+        jobId, vendor, devices, connectionError
+      );
+    } catch (persistenceError) {
+      console.error(`Could not presist mediator failure for job ${jobId}, vendor ${vendor}`, {
+        connectionError: connectionError.message,
+        persistenceError: persistenceError.message
+      });
+      throw persistenceError;
+    } finally {
+      try {
+        await sftp.end();
+      } catch (cleanupError) {
+        console.warn(`SFTP cleanup failed for ${vendor}:`, cleanupError.message);
+      }
+    }
+    throw connectionError;
+  }
 
   async function next() {
 
@@ -1259,7 +1352,6 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
 
 
           if (!hasPendingWork) {
-            completed = true;
 
             let updateStatus;
 
@@ -1281,28 +1373,37 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
               jobId,
               { status: updateStatus, endTime: endTime },
             );
-
-            if (upd?._source?.scheduleId) {
-              const schedScript =
-                `if (ctx._source.frequency == 'ONCE' && ctx._source.status != 'COMPLETED') {` +
-                `ctx._source.status = 'COMPLETED';` +
-                `ctx._source.lastModifiedTime = '${DateTime.now()
-                  .toUTC()
-                  .toISO()}';` +
-                `} else if (ctx._source.frequency != 'ONCE' && ctx._source.status != 'SCHEDULED') {` +
-                `ctx._source.status = 'SCHEDULED';` +
-                `ctx._source.lastModifiedTime = '${DateTime.now()
-                  .toUTC()
-                  .toISO()}';` +
-                `}`;
-
-              await exports.updateJobAndNes(
-                ES_UUID_SUFFIX.BACKUP,
-                upd._source.scheduleId,
-                null,
-                schedScript
-              );
+              
+            if (!upd?._source?.scheduleId) {
+              throw new Error(`Job update did not return scheduledId for job ${jobId}`);
             }
+
+             
+            const schedScript =
+              `if (ctx._source.frequency == 'ONCE' && ctx._source.status != 'COMPLETED') {` +
+              `ctx._source.status = 'COMPLETED';` +
+              `ctx._source.lastModifiedTime = '${DateTime.now()
+                .toUTC()
+                .toISO()}';` +
+              `} else if (ctx._source.frequency != 'ONCE' && ctx._source.status != 'SCHEDULED') {` +
+              `ctx._source.status = 'SCHEDULED';` +
+              `ctx._source.lastModifiedTime = '${DateTime.now()
+                .toUTC()
+                .toISO()}';` +
+              `}`;
+
+            const scheduleUpdate = await exports.updateJobAndNes(
+              ES_UUID_SUFFIX.BACKUP,
+              upd._source.scheduleId,
+              null,
+              schedScript
+            );
+           if(!scheduleUpdate){
+              throw new Error(`Schedule update failed for job ${jobId}`);
+           }
+
+           completed = true;
+
           }
 
         } catch (e) {
@@ -1351,8 +1452,8 @@ exports.updateJobAndNes = async function (endPartOfUUID, docId, body, script = n
     }
     return { statusCode: updateResp.statusCode, _source: responseSource };
   } catch (error) {
-    console.error(`Error in updateJobAndNes for ${docId}:`, error.message);
-    return { statusCode: error.statusCode || 500, _source: null, error: error.message };
+    console.error(`Failed to update backup document: ${docId}`,error.message);
+    throw new Error({ statusCode: error.statusCode || 500, _source: null, error: error });
   }
 }
 
@@ -1626,7 +1727,10 @@ exports.getServerDetailsForEricssonAndSIAE = async function (vendor) {
         "ssh-key": serverSshKey
       }
     }
-  } catch (err) { console.error('Error reading config file:', err); }
+  } catch (err) { 
+    console.error(`Failed to read mediator configuation for ${vendor} : `, err.message); 
+    throw err;
+  }
 }
 
 exports.transferFileBetweenMediatorAndSftpServer = async function (destinationServerDetails, sourceServerDetails) {

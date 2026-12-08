@@ -171,7 +171,7 @@ exports.putIntegerProfileIntegerValue = async function(url, body, uuid) {
   let maximumIntegerValue = profile.integerProfilePac.integerProfileCapability.maximum;
   let minimumIntegerValue = profile.integerProfilePac.integerProfileCapability.minimum;
   let value = body["integer-profile-1-0:integer-value"];
-  if (value >= maximumIntegerValue || value <= minimumIntegerValue){
+  if (value > maximumIntegerValue || value < minimumIntegerValue){
     throw new createHttpError.BadRequest(`integer-profile-1-0:integer-value must be in range between ${minimumIntegerValue} and ${maximumIntegerValue}`)
   }
   await fileOperation.writeToDatabaseAsync(url, body, false);

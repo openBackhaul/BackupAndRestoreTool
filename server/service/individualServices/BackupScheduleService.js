@@ -801,8 +801,6 @@ exports.scheduleDeviceJobs = async function (
           odlRequestBody,
           serverDetails,
           headers,
-          baseDir,
-          sftp,
           scheduleBody.isRetry
         );
       } catch (err) {
@@ -814,17 +812,8 @@ exports.scheduleDeviceJobs = async function (
           endTime: DateTime.now().toUTC().toISO()
         });
       } finally {
-        if (!scheduleBody.isRetry) {
-          await transactionMetadata.updateBackupDevice(jobId, vendor, neId, {
-            log: {
-              message: `Error Executing backup of a device`,
-              timestamp: new Date().toISOString(),
-              stage: "DEVICE"
-            }
-          });
-          let transactionId = transactionMetadata.getKey(jobId, neId);
-          await transactionMetadata.sendBackupTransactionDataToEatl("DEVICE", transactionId);
-        }
+
+        // Release the queue slot regardless of the execution outcome.
         active--;
         next();
       }
@@ -909,7 +898,7 @@ async function executeDeviceBackup(jobId, neId, taskId, device, vendor, odlReque
       headers,
       neId
     );
-
+    
     if (odlResponse?.data && !odlResponse.data.errors) {
       console.log(`Backup triggered for ${neId}, waiting for notifications...`);
       if (!isRetry) {
@@ -992,13 +981,25 @@ exports.getActiveFirmwareVersion = async function (mountName, headers) {
 }
 
 async function handleBackupFailure(taskId, odlResponse, connectionStatus) {
-  let errorMessage = "Unable to fetch response from ODL";
+  // Updating the proper status from ODL response
+  const status = Number(odlResponse?.status);
+  const errors = odlResponse?.data?.errors ?? odlResponse?.data?.["ietf-restconf:errors"];
+  const errorDetails = errors?.error;
+  const firstError = Array.isArray(errorDetails) ? errorDetails[0] : errorDetails;
+  const odlMessage = firstError?.["error-message"]
+  
+  let errorMessage = "";
+  
+  if(odlMessage){
+    errorMessage = odlMessage;
+  }else if(Number.isInteger(status) && status > 0){
+    errorMessage = `ODL backup trigger failed: HTTP ${status} ` + (odlResponse?.statusText ? `${odlResponse.statusText}` : "")
+  }else {
+    errorMessage = "ODL backup trigger returned no usable HTTP response"
+  }
 
-  if (odlResponse?.data?.errors?.error?.[0]?.["error-message"]) {
-    errorMessage = odlResponse.data.errors.error[0]["error-message"];
-    if (errorMessage === "Mount point doesn't exist") {
-      connectionStatus = "disconnected";
-    }
+  if(odlMessage === "Mount point doesn't exist"){
+    connectionStatus = "disconnected"
   }
 
   await exports.updateJobAndNes(ES_UUID_SUFFIX.JOB_WITH_NES, taskId, {
@@ -1216,17 +1217,33 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
                 );*/
 
               } catch (error) {
+
+                const timestamp = DateTime.now().toUTC().toISO();
+                const reason = `Backup timeout verification failed : ${(error?.message || "no valid backup could be verified.")}`
+                
                 await exports.updateJobAndNes(
                   ES_UUID_SUFFIX.JOB_WITH_NES,
                   `${jobId}-${mount.mountName}`,
                   {
-                    endTime: DateTime.now().toUTC().toISO(),
+                    endTime: timestamp,
                     deviceBackupStatus: "FAILED",
                     retryEligible: true,
-                    errorMessage:
-                      "Timed out – did not receive completion notification"
+                    errorMessage: reason
                   }
                 );
+                
+                // Status persistence alone does not create a transaction log.
+                await transactionMetadata.updateBackupDevice(jobId, mount.vendor, mount.mountName, {
+                  log: {
+                    message: `Backup failed during timeout verification`,
+                    errorMessage: reason,
+                    timestamp,
+                    stage: "DEVICE"
+                  }
+                });
+
+                const transactionId = transactionMetadata.getKey(jobId, mountName);
+                transactionMetadata.sendBackupTransactionDataToEatl("DEVICE", transactionId)
               }
             }
           }

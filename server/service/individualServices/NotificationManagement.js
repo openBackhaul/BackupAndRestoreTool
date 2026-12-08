@@ -114,20 +114,24 @@ exports.enrichMessageForEs = async function (notificationType, notificationMessa
         for (const job of jobs) {
           if (extractedValue === configConstants.BACKUP_STATUS_TYPE_COMPLETED) {
             const nowIsoUtc = DateTime.now().toUTC().toISO();
-            await exports.processBackupCompleted(job, mountName, nowIsoUtc);
-            let key = transactionMetadata.getKey(job.jobId, mountName);
-            await transactionMetadata.removeBackupMetadata("DEVICE", key);
+            const completed = await exports.processBackupCompleted(job, mountName, nowIsoUtc);
+            if(completed){
+              let key = transactionMetadata.getKey(job.jobId, mountName);
+              await transactionMetadata.removeBackupMetadata("DEVICE", key);
+            }
           } else if (extractedValue === configConstants.BACKUP_STATUS_TYPE_FAILED) {
             const nowIsoUtc = DateTime.now().toUTC().toISO();
             await processBackupFailed(job, mountName, nowIsoUtc);
-            await transactionMetadata.updateBackupDevice(job.jobId, vendor, neId, {
+
+            // Use identifiers belonging to  the matched backup job and node
+            await transactionMetadata.updateBackupDevice(job.jobId, job.vendor, mountName, {
               log: {
                 message: `Received BACKUP_STATUS_TYPE_FAILED notification`,
-                timestamp: new Date().toISOString(),
+                timestamp: nowIsoUtc,
                 stage: "DEVICE"
               }
             });
-            let key = transactionMetadata.getKey(job.jobId, mountName);
+            const key = transactionMetadata.getKey(job.jobId, mountName);
             await transactionMetadata.sendBackupTransactionDataToEatl("DEVICE", key);
           }
         }
@@ -186,16 +190,33 @@ exports.processBackupCompleted = async function (job, mountName, nowIsoUtc) {
     await updateJobStatusCompleted(updatedJob, nowIsoUtc);
     await updateNeSummaryCompleted(updatedJob, mountName, nowIsoUtc);
     await enforceBackupRetention(mountName);
+
+    // Tell the caller that completion processing succeeded
+    return true;
   } catch (err) {
-    
+    const failedJob = err.job || job;
+
     console.error(">>> ENTER catch block", err.message);
 
-    console.error(`processBackupCompleted error for job ${job.jobId}:`, err.message);
-    if (err.job) {
-      job = err.job;
-    }
-    await updateJobStatusFailed(job, nowIsoUtc);
-    return;
+    console.error(`processBackupCompleted error for job ${failedJob.jobId}:`, err.message);
+
+    await updateJobStatusFailed(failedJob, nowIsoUtc);
+
+    await transactionMetadata.updateBackupDevice(failedJob.jobId, failedJob.vendor, mountName, {
+      log: {
+        message: `Backup completion processing failed`,
+        errorMessage: err.message, 
+        timestamp: nowIsoUtc,
+        stage: "DEVICE"
+      }
+    });
+
+    const key = transactionMetadata.getKey(failedJob.jobId, mountName);
+
+    await transactionMetadata.sendBackupTransactionDataToEatl("DEVICE", key);
+
+    // Do not let the caller execute successful-completion cleanup
+    return false;
   }
 }
 
@@ -249,7 +270,7 @@ exports.verifyBackupAndResolveFilename = async function (job, jobDocId) {
     if(backupFileStoredPath) {
       relativePath = jobValue.backupFileStoredPath;
     } else {
-      if(vendor.toLowerCase === "huawei") {
+      if(vendor.toLowerCase() === "huawei") {
         relativePath = `${serverDetails["destination-url"]}/backups/${vendor}_${model}_${mountName}/${jobValue.jobId}`
       } else {    
         let server = await backupScheduleService.getServerDetailsForEricssonAndSIAE(vendor);

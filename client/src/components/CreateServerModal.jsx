@@ -10,8 +10,6 @@ const CreateServerModal = ({
 }) => {
   if (!show) return null;
 
-  const isSshKeyRequired = newServerData.vendor === "Huawei";
-
   return (
     <div
       className="modal show d-block"
@@ -48,34 +46,6 @@ const CreateServerModal = ({
                   placeholder="Enter Server Name"
                 />
                 <div className="form-text">Only letters allowed (A-Z, a-z)</div>
-              </div>
-              <div className="mb-3 d-flex align-items-center flex-wrap">
-                <label className="form-label me-3 mb-0">
-                  Vendor: <span className="text-danger">*</span>
-                </label>
-                {["Ericsson", "Huawei", "SIAE"].map((vendor) => (
-                  <div className="form-check form-check-inline mb-0" key={vendor}>
-                    <input
-                      className="form-check-input"
-                      type="radio"
-                      name="serverVendor"
-                      id={`vendor-${vendor}`}
-                      value={vendor}
-                      checked={newServerData.vendor === vendor}
-                      onChange={(e) => {
-                        const selectedVendor = e.target.value;
-                        setNewServerData({
-                          ...newServerData,
-                          vendor: selectedVendor,
-                          "ssh-key": selectedVendor === "Huawei" ? newServerData["ssh-key"] : "",
-                        });
-                      }}
-                    />
-                    <label className="form-check-label" htmlFor={`vendor-${vendor}`}>
-                      {vendor}
-                    </label>
-                  </div>
-                ))}
               </div>
               <div className="mb-3">
                 <label className="form-label">
@@ -131,26 +101,24 @@ const CreateServerModal = ({
                   placeholder="Enter SFTP Password"
                 />
               </div>
-              {isSshKeyRequired && (
-                <div className="mb-3">
-                  <label className="form-label">
-                    SSH Key <span className="text-danger">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    rows="2"
-                    className="form-control"
-                    value={newServerData["ssh-key"]}
-                    onChange={(e) =>
-                      setNewServerData({
-                        ...newServerData,
-                        "ssh-key": e.target.value,
-                      })
-                    }
-                    placeholder="Enter SSH Key"
-                  />
-                </div>
-              )}
+              <div className="mb-3">
+                <label className="form-label">
+                  SSH Key (Optional)
+                </label>
+                <input
+                  type="text"
+                  rows="2"
+                  className="form-control"
+                  value={newServerData["ssh-key"]}
+                  onChange={(e) =>
+                    setNewServerData({
+                      ...newServerData,
+                      "ssh-key": e.target.value,
+                    })
+                  }
+                  placeholder="Enter SSH Key"
+                />
+              </div>
               <div className="mb-3">
                 <label className="form-label">
                   Retention Period (Optional)
@@ -187,8 +155,6 @@ const CreateServerModal = ({
               onClick={handleAddServer}
               disabled={
                 !newServerData["serverName"] ||
-                !newServerData["vendor"] ||
-                (isSshKeyRequired && !newServerData["ssh-key"]?.trim()) ||
                 !newServerData["password-at-file-server"] ||
                 !newServerData["username-at-file-server"] ||
                 !newServerData["destination-url"] ||

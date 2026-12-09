@@ -3450,7 +3450,7 @@ paths:
           description: Filter jobs by status
           schema:
             type: string
-            enum: [PENDING, IN_PROGRESS, SUCCEEDED, FAILED, PARTIAL, ABORTED]
+            enum: [PENDING, IN_PROGRESS, SUCCEEDED, FAILED, PARTIAL, ABORTED, SKIPPED]
         - in: query
           name: page
           description: Page Number
@@ -19926,7 +19926,7 @@ components:
             'Number of devices for which backup is failed in the Job'
         status:
           type: string
-          enum: [PENDING, IN_PROGRESS, SUCCEEDED, FAILED, PARTIAL, ABORTED]
+          enum: [PENDING, IN_PROGRESS, SUCCEEDED, FAILED, PARTIAL, ABORTED, SKIPPED]
         start-time:
           type: string
           format: date-time

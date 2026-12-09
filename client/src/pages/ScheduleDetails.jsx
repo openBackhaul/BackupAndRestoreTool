@@ -32,6 +32,7 @@ export default function ScheduleDetails() {
     { value: "", label: "All" },
     { value: "PENDING", label: "PENDING" },
     { value: "IN_PROGRESS", label: "IN_PROGRESS" },
+    { value: "SKIPPED", label: "SKIPPED" },
     { value: "SUCCEEDED", label: "SUCCEEDED" },
     { value: "FAILED", label: "FAILED" },
     { value: "ABORTED", label: "ABORTED" },

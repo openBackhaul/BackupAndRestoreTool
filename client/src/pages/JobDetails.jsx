@@ -359,6 +359,27 @@ export default function JobDetails() {
                 <strong>{JobDetails?.['ongoing-devices'] || 0}</strong>
               </div>
             </div>
+            
+            {JobDetails?.status === "SKIPPED" && (
+              <div className="alert alert-info mt-3" role="status">
+                <strong>Backup skipped.</strong>
+                {JobDetails["status-message"] || "All selected devices were excluded by duplicate-backup checks."}
+              </div>
+            )}
+
+            {Array.isArray(JobDetails?.["skipped-devices"]) && JobDetails["skipped-devices"].length > 0 && (
+              <div className="mt-3">
+                <h6>Skipped Devices ({JobDetails["skipped-devices"].length})</h6>
+                <ul className="mb-0">
+                  {JobDetails["skipped-devices"].map(device => (
+                    <li key={device["mount-name"]}>
+                      <strong>{device["mount-name"]}</strong> : 
+                      {device.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             </>
             )}
           </div>

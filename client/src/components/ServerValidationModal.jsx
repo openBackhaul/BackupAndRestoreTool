@@ -151,7 +151,6 @@ const ServerValidationModal = ({
                   }, 100);
                   setNewServerData({
                     serverName: "",
-                    vendor: "",
                     "destination-url": "",
                     "username-at-file-server": "",
                     "password-at-file-server": "",

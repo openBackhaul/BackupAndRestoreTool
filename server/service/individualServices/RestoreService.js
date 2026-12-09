@@ -171,7 +171,7 @@ exports.executeRestoreJob = async function (serverDetails, body) {
           "filename": serverDetails.backupFileName,
           "username-at-file-server": serverDetails.server["username-at-file-server"],
           "password-at-file-server": serverDetails.server["password-at-file-server"],
-          "ssh-key": serverDetails.server["ssh-key"] || ""
+          "ssh-key": serverDetails.server["ssh-key"]
         }
       }
     }

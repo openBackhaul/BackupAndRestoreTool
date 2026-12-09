@@ -10533,6 +10533,7 @@ paths:
           - FAILED
           - PARTIAL
           - ABORTED
+          - SKIPPED
       - name: page
         in: query
         description: Page Number
@@ -43557,6 +43558,7 @@ components:
           - FAILED
           - PARTIAL
           - ABORTED
+          - SKIPPED
         start-time:
           type: string
           description: Start time of the job

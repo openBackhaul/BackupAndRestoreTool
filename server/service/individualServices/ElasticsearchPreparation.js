@@ -322,6 +322,20 @@ async function configureBackupJobIndexTemplate(uuid) {
                         },
                         "totalDevices": { "type": "integer" },
                         "succeededDevices": { "type": "integer" },
+                        "selectedDevices":{"type":"integer"},
+                        "skippedDeviceCount":{"type":"integer"},
+                        "statusMessage":{"type":"text"},
+                        "skippedDevices":{
+                            "type":"object",
+                            "dynamic":"strict",
+                            "properties":{
+                                "mountName":{"type":"keyword"},
+                                "vendor":{"type":"keyword"},
+                                "model":{"type":"keyword"},
+                                "reasonCode":{"type":"keyword"},
+                                "message":{"type":"text"}
+                            }
+                        },
                         "abortedDevices": { "type": "integer" },
                         "failedDevices": { "type": "integer" },
                         "ongoingDevices": {"type": "integer"},

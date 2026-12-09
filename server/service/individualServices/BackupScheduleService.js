@@ -199,6 +199,8 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
       return;
     }
     let filteredArray;
+    let skippedDevices = [];
+
     if (rerunNes.length == 0) {
       const deDuplicationInHrs = await utility.getIntegerProfileInstanceValue("filterDuplicateDevicesInHrs");
       const completedToRemove = await exports.listAllExecutedNesOrIds({
@@ -211,40 +213,77 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
         neStates: ["ONGOING", "IDLE"]
       }) || [];
 
-      // Merge all to remove
-      const neToRemove = new Set([
-        ...completedToRemove.map(x => x.mountName),
-        ...activeToRemove.map(x => x.mountName)
-      ]);
+      const recentlyCompleted = new Set(completedToRemove.map(device => device.mountName));
+      const alreadyActive = new Set(activeToRemove.map(device => device.mountName));
 
-      // Final filtered array
-      filteredArray = filteredDeviceList.filter(
-        item => item && !neToRemove.has(item["mount-name"])
-      );
-      jobBody.totalDevices = filteredArray.length
+      filteredArray = [];
+
+      for(const device of filteredDeviceList){
+        const mountName = device?.['mount-name'];
+        if(!mountName){
+          throw new Error("Device metadata is missing mount-name");
+        }
+        let reasonCode;
+        let message;
+
+        if(alreadyActive.has(mountName)){
+          reasonCode = "BACKUP_ALREADY_ACTIVE";
+          message = "Another backup is already running or queued.";
+        }else if(recentlyCompleted.has(mountName)){
+          reasonCode = "RECENT_BACKUP_COMPLETED";
+          message = `A previous backup completed within the configured ${deDuplicationInHrs}-hour window.`;
+        }
+
+        if(reasonCode){
+          skippedDevices.push({
+            mountName,
+            vendor: device.vendor,
+            model: device["device-type"],
+            reasonCode,
+            message
+          });
+        }else {
+          filteredArray.push(device);
+        }
+      }
+
+      Object.assign(jobBody, {
+        // Preserve the existing watcher's executable-device count.
+        totalDevices: filteredArray.length,
+        selectedDevices: filteredDeviceList.length,
+        skippedDeviceCount: skippedDevices.length,
+        skippedDevices
+      })
+
       await exports.updateJobAndNes(ES_UUID_SUFFIX.JOB, jobId, jobBody);
     } else {
       filteredArray = rerunNes;
     }
 
-    if (filteredArray && filteredArray.length === 0) {
-      console.warn("No devices left after deduplication");
-      await exports.updateJobAndNes(
-        ES_UUID_SUFFIX.JOB,
-        jobId,
-        { status: "SUCCEEDED" }
-      )
-      let backupBody = {
-        "status": "SCHEDULED"
-      }
-      if (scheduleBody.frequency === "ONCE") {
-        backupBody.status = "COMPLETED"
-      }
+    if (filteredArray && filteredArray.length === 0 
+      && skippedDevices.length > 0) {
+      
+      const timestamp = DateTime.now().toUTC().toISO();
+      await exports.updateJobAndNes(ES_UUID_SUFFIX.JOB,
+        jobId,{
+          status: "SKIPPED",
+          statusMessage: "No backup was started because all selected devices were excluded by duplicate-backup checks.",
+          totalDevices: 0,
+          selectedDevices: filteredDeviceList.length,
+          skippedDevices: skippedDevices.length,
+          skippedDevices,
+          endTime: timestamp,
+          jobUpdatedTime: timestamp
+        });
+
       await exports.updateJobAndNes(
         ES_UUID_SUFFIX.BACKUP,
         scheduleBody.scheduleId,
-        backupBody)
-      await transactionMetadata.removeBackupMetadata("JOB", jobId); // no device to process in job.
+        {
+          status: scheduleBody.frequency === "ONCE" ? "COMPLETED" : "SCHEDULED"
+        });
+      // Intentional skip is not a backup-failure transaction.
+      await transactionMetadata.removeBackupMetadata("JOB", jobId);
       return;
     }
 

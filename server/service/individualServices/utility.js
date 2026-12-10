@@ -83,7 +83,7 @@ exports.ReadRecords = async function (client, indexAlias, filters = {}, options 
       ? { bool: { filter: filterArray } }
       : { match_all: {} };
     const searchBody = { query: query };
-    if (options.sort) {
+    if (Array.isArray(options.sort) && options.sort.length > 0) {
       searchBody.sort = options.sort;
     }
     const response = await client.search({

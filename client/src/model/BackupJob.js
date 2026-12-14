@@ -83,6 +83,15 @@ export default class BackupJob {
             if (data.hasOwnProperty('failed-devices')) {
                 obj['failed-devices'] = ApiClient.convertToType(data['failed-devices'], 'Number');
             }
+            if (data.hasOwnProperty('skipped-device-count')) {
+                obj['skipped-device-count'] = ApiClient.convertToType(data['skipped-device-count'], 'Number');
+            }
+            if (data.hasOwnProperty('skipped-devices')) {
+                obj['skipped-devices'] = ApiClient.convertToType(data['skipped-devices'], [Object]);
+            }
+            if (data.hasOwnProperty('status-message')) {
+                obj['status-message'] = ApiClient.convertToType(data['status-message'], 'String');
+            }
             if (data.hasOwnProperty('status')) {
                 obj['status'] = ApiClient.convertToType(data['status'], 'String');
             }
@@ -155,6 +164,21 @@ export default class BackupJob {
     * @member {Number} failed-devices
     */
     'failed-devices' = undefined;
+    /**
+    * Number of devices skipped by duplicate-backup checks
+    * @member {Number} skipped-device-count
+    */
+    'skipped-device-count' = undefined;
+    /**
+    * Devices skipped by duplicate-backup checks
+    * @member {Array.<Object>} skipped-devices
+    */
+    'skipped-devices' = undefined;
+    /**
+    * Explanation for the job status
+    * @member {String} status-message
+    */
+    'status-message' = undefined;
     /**
     * @member {module:model/BackupJob.StatusEnum} status
     */

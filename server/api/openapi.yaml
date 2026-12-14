@@ -43549,6 +43549,28 @@ components:
           type: integer
           description: |
             'Number of devices for which backup is failed in the Job'
+        skipped-device-count:
+          type: integer
+          description: |
+            'Number of devices skipped by duplicate-backup checks'
+        skipped-devices:
+          type: array
+          items:
+            type: object
+            properties:
+              mount-name:
+                type: string
+              vendor:
+                type: string
+              model:
+                type: string
+              reason-code:
+                type: string
+              message:
+                type: string
+        status-message:
+          type: string
+          description: Explanation for the job status
         status:
           type: string
           enum:

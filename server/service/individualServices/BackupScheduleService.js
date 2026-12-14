@@ -270,7 +270,7 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
           statusMessage: "No backup was started because all selected devices were excluded by duplicate-backup checks.",
           totalDevices: 0,
           selectedDevices: filteredDeviceList.length,
-          skippedDevices: skippedDevices.length,
+          skippedDeviceCount: skippedDevices.length,
           skippedDevices,
           endTime: timestamp,
           jobUpdatedTime: timestamp

@@ -1,0 +1,308 @@
+classDiagram
+    direction TB
+
+    class BackupAndRestoreTool {
+        <<Application view>>
+    }
+    class ControlConstruct {
+        +String uuid
+    }
+    class ProfileCollection {
+        +Profile[] profile
+    }
+    class LogicalTerminationPoint {
+        +String uuid
+        +String ltp-direction
+        +String[] client-ltp
+        +String[] server-ltp
+    }
+    class LayerProtocol {
+        +String local-id
+        +String layer-protocol-name
+    }
+    class ForwardingDomain {
+        +String uuid
+    }
+    class ForwardingConstruct {
+        +String uuid
+    }
+    class FcPort {
+        +String local-id
+        +String port-direction
+        +String logical-termination-point
+    }
+    class SftpServerConfiguration {
+        <<Inline API object>>
+        +String server-id
+        +String server-name
+        +String destination-url
+        +String username-at-file-server
+        +String password-at-file-server
+        +String ssh-key
+        +Integer retention-period
+    }
+    class BackupScheduleBase {
+        +String schedule-name
+        +String server-name
+        +Array devices-applicable
+        +String frequency
+        +String time-zone
+        +Boolean force-upload
+    }
+    class BackupScheduleOnce {
+        +DateTime run-once-at
+    }
+    class BackupScheduleDaily {
+        +String run-at-time
+        +Date start-date
+    }
+    class BackupScheduleWeekly {
+        +String day-of-week
+        +String run-at-time
+        +Date start-date
+    }
+    class BackupScheduleMonthly {
+        +Integer day-of-month
+        +String run-at-time
+        +Date start-date
+    }
+    class BackupScheduleESBase {
+        +String schedule-id
+        +String status
+        +DateTime next-run-time
+        +String created-by-user
+        +DateTime created-time
+        +String cron-expression
+    }
+    class BackupScheduleES {
+        <<allOf composed schema>>
+    }
+    class BackupScheduleResponseBase {
+        +String last-modified-by-user
+        +DateTime last-modified-time
+        +DateTime last-run-time
+    }
+    class BackupScheduleResponse {
+        <<allOf composed schema>>
+    }
+    class DeviceApplicability {
+        <<Inline array item>>
+        +String vendor
+        +String[] model
+    }
+    class BackupJob {
+        +String job-id
+        +String job-name
+        +String schedule-id
+        +String schedule-name
+        +String status
+        +Integer total-devices
+        +Integer succeeded-devices
+        +Integer failed-devices
+        +Integer aborted-devices
+        +DateTime start-time
+        +DateTime end-time
+        +DateTime job-created-time
+        +DateTime job-updated-time
+    }
+    class DeviceBackupMetadata {
+        <<Inline API object>>
+        +String mount-name
+        +String firmware-version
+        +String device-backup-status
+        +Boolean retry-eligible
+        +String device-connection-status
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+        +String backup-file-stored-path
+        +String backup-file-name
+    }
+    class BackupHistoryMetadata {
+        <<Inline API object>>
+        +String mount-name
+        +String backup-job-id
+        +String device-backup-status
+        +String backup-server-name
+        +String vendor
+        +String model
+        +String firmware-version
+        +DateTime backup-time
+        +String backup-file-stored-path
+    }
+    class RestoreJobMetadata {
+        <<Inline API object>>
+        +String restore-job-id
+        +String mount-name
+        +String backup-job-id
+        +String device-restore-status
+        +String current-restore-step
+        +String requestor
+        +String vendor
+        +String model
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+    }
+    class ManagedDevice {
+        <<Inline API object>>
+        +String mount-name
+        +String vendor
+        +String model
+        +String firmware-version
+        +String device-connection-status
+        +DateTime last-backup-time
+        +DateTime last-restore-time
+    }
+
+    BackupAndRestoreTool ..> ControlConstruct : exposes
+    ControlConstruct "1" *-- "1" ProfileCollection
+    ControlConstruct "1" *-- "0..*" LogicalTerminationPoint
+    ControlConstruct "1" *-- "1" ForwardingDomain
+    LogicalTerminationPoint "1" *-- "1" LayerProtocol
+    ForwardingDomain "1" *-- "0..*" ForwardingConstruct
+    ForwardingConstruct "1" *-- "0..*" FcPort
+    FcPort ..> LogicalTerminationPoint : references UUID
+
+    BackupScheduleBase <|-- BackupScheduleOnce
+    BackupScheduleBase <|-- BackupScheduleDaily
+    BackupScheduleBase <|-- BackupScheduleWeekly
+    BackupScheduleBase <|-- BackupScheduleMonthly
+    BackupScheduleES ..> BackupScheduleBase : allOf BackupSchedule oneOf
+    BackupScheduleES ..> BackupScheduleESBase : allOf
+    BackupScheduleResponse ..> BackupScheduleES : allOf
+    BackupScheduleResponse ..> BackupScheduleResponseBase : allOf
+    BackupScheduleBase "1" *-- "0..*" DeviceApplicability
+    BackupJob "1" *-- "0..*" DeviceApplicability
+
+    BackupAndRestoreTool ..> SftpServerConfiguration : manages
+    BackupAndRestoreTool ..> BackupScheduleES : manages
+    BackupAndRestoreTool ..> BackupJob : manages
+    BackupAndRestoreTool ..> RestoreJobMetadata : manages
+    BackupScheduleES ..> BackupJob : schedule-id
+    BackupScheduleBase ..> SftpServerConfiguration : server-name
+    BackupJob ..> DeviceBackupMetadata : job devices
+    DeviceBackupMetadata ..> ManagedDevice : mount-name
+    BackupHistoryMetadata ..> ManagedDevice : mount-name
+    BackupHistoryMetadata ..> BackupJob : backup-job-id
+    RestoreJobMetadata ..> ManagedDevice : mount-name
+    RestoreJobMetadata ..> BackupJob : backup-job-id
+
+    classDef root fill:#B8D8F0,stroke:#245A81,stroke-width:2px,color:#102A43
+    classDef core fill:#D5E8F7,stroke:#3976A3,stroke-width:1.5px,color:#102A43
+    classDef configuration fill:#D8EED1,stroke:#548B45,stroke-width:1.5px,color:#204020
+    classDef execution fill:#FFF0BD,stroke:#C49A32,stroke-width:1.5px,color:#493600
+    classDef metadata fill:#E8DDF5,stroke:#8661A8,stroke-width:1.5px,color:#37234A
+    classDef device fill:#E8E8E8,stroke:#777777,stroke-width:1.5px,color:#222222
+    class BackupAndRestoreTool root
+    class ControlConstruct core
+    class ProfileCollection core
+    class LogicalTerminationPoint core
+    class LayerProtocol core
+    class ForwardingDomain core
+    class ForwardingConstruct core
+    class FcPort core
+    class SftpServerConfiguration configuration
+    class BackupScheduleBase configuration
+    class BackupScheduleOnce configuration
+    class BackupScheduleDaily configuration
+    class BackupScheduleWeekly configuration
+    class BackupScheduleMonthly configuration
+    class BackupScheduleESBase configuration
+    class BackupScheduleES configuration
+    class BackupScheduleResponseBase configuration
+    class BackupScheduleResponse configuration
+    class DeviceApplicability configuration
+    class BackupJob execution
+    class DeviceBackupMetadata metadata
+    class BackupHistoryMetadata metadata
+    class RestoreJobMetadata metadata
+    class ManagedDevice device
+
+    %% Explicit enums from OpenAPI schemas and inline API properties
+    class ScheduleFrequency {
+        <<Enumeration>>
+        ONCE
+        DAILY
+        WEEKLY
+        MONTHLY
+    }
+    BackupScheduleBase ..> ScheduleFrequency : frequency
+
+    class ScheduleStatus {
+        <<Enumeration>>
+        SCHEDULED
+        PAUSED
+        COMPLETED
+        CANCELLED
+        RUNNING
+    }
+    BackupScheduleESBase ..> ScheduleStatus : status
+
+    class BackupJobStatus {
+        <<Enumeration>>
+        PENDING
+        IN_PROGRESS
+        SUCCEEDED
+        FAILED
+        PARTIAL
+        ABORTED
+    }
+    BackupJob ..> BackupJobStatus : status
+
+    class DayOfWeek {
+        <<Enumeration>>
+        SUNDAY
+        MONDAY
+        TUESDAY
+        WEDNESDAY
+        THURSDAY
+        FRIDAY
+        SATURDAY
+    }
+    BackupScheduleWeekly ..> DayOfWeek : day-of-week
+
+    class DeviceBackupStatus {
+        <<Enumeration>>
+        IDLE
+        ONGOING
+        COMPLETED
+        FAILED
+    }
+    DeviceBackupMetadata ..> DeviceBackupStatus : device-backup-status
+
+    class DeviceConnectionStatus {
+        <<Enumeration>>
+        connected
+        disconnected
+    }
+    DeviceBackupMetadata ..> DeviceConnectionStatus : device-connection-status
+
+    class DeviceRestoreStatus {
+        <<Enumeration>>
+        IDLE
+        ONGOING
+        COMPLETED
+        FAILED
+    }
+    RestoreJobMetadata ..> DeviceRestoreStatus : device-restore-status
+
+    class RestoreStep {
+        <<Enumeration>>
+        PERFORM_RESTORE
+        APPLY_RESTORE
+        CONFIRM_RESTORE
+        REBOOT_DEVICE
+        COMPLETED
+    }
+    RestoreJobMetadata ..> RestoreStep : current-restore-step
+
+    classDef Enumeration fill:#FFFFFF,stroke:#333333,stroke-width:1.5px,color:#222222
+    class ScheduleFrequency Enumeration
+    class ScheduleStatus Enumeration
+    class BackupJobStatus Enumeration
+    class DayOfWeek Enumeration
+    class DeviceBackupStatus Enumeration
+    class DeviceConnectionStatus Enumeration
+    class DeviceRestoreStatus Enumeration
+    class RestoreStep Enumeration

@@ -1,0 +1,148 @@
+@startuml NotificationBasedDeviceUpdate
+title Controller Attribute value Change - Backend Server-Side Flow
+
+hide footbox
+skinparam shadowing false
+
+participant "NP://v1/notify-controller-attribute-value-changes" as subscription
+participant "BAR://v1/regard-controller-attribute-value-change" as regardNewDevice
+
+participant "RestoreNotificationProcessor" as restoreNotifProc
+
+database "ElasticSearch\nRestore NE Metadata" as elkRJob
+database "ElasticSearch\nNE Summary" as elkSummary
+
+participant "ODL://{controllerInternalPathToMountPoint}/node={mountName}\n/yang-ext:mount/backup-and-restore-1-0:apply-restored-configuration" as ODLEricsson
+participant "ODL://{controllerInternalDataPathToMountPoint}/node={mountName}\n/yang-ext:mount/core-model-1-4:control-construct/\nbackup-and-restore-1-0:backup-and-restore-pac\n/backup-and-restore-status" as odlSIAE
+participant "ODL://{controllerInternalPathToMountPoint}/node={mountName}\n/yang-ext:mount/backup-and-restore-1-0:confirm-restoration" as odlHuawei
+
+participant "EATL://v1/record-service-request" as eatlTraceLog
+
+subscription -> regardNewDevice : regardControllerAttributeValueChange(notification)
+
+regardNewDevice -> elkRJob : getActiveRestoreMetadataOfDevice(mountName)
+elkRJob --> regardNewDevice : jobs
+
+loop For each job
+
+    regardNewDevice -> regardNewDevice : retrieve vendor from job
+
+    alt Ericsson
+        regardNewDevice -> restoreNotifProc : processNotificationEricsson(jobId, notification)
+
+        alt Model = ML6600 or Model = MLTN
+            alt currentRestoreStatus = PERFORM_RESTORE and newValue = RESTORE_STATUS_TYPE_COMPLETED
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, APPLY_RESTORE)
+                'applyRestore 
+                restoreNotifProc -> ODLEricsson : apply-restored-configuration
+                alt success
+                    restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, REBOOT_DEVICE)
+                else failure
+                    restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, error message)
+                    restoreNotifProc -> elkSummary : updateNeSummaryFailed (jobId, mountname, endtime)
+                end
+            else currentRestoreStatus = REBOOT_DEVICE and newValue = Disconnected
+                restoreNotifProc -> elkRJob : updateCurrentConnectionStatus(jobId, Disconnected)
+            else currentRestoreStatus = REBOOT_DEVICE and newValue = Connected
+                restoreNotifProc -> elkRJob : updateCurrentConnectionStatus(jobId, Connected)
+                restoreNotifProc -> odlSIAE : backup-and-restore-status
+                alt success
+                    restoreNotifProc -> elkRJob : updateRestoreRecord(jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary : updateNeSummaryCompleted (jobId, mountname, endtime)
+                else failure
+                    restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary :  updateNeSummaryFailed (jobId, mountname, endtime)
+                end
+            end
+
+        else ML6352
+            alt currentRestoreStatus = PERFORM_RESTORE and newValue = RESTORE_STATUS_TYPE_DOWNLOADED
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, REBOOT_DEVICE)
+            else currentRestoreStatus = REBOOT_DEVICE and newValue = Disconnected
+                restoreNotifProc -> elkRJob : updateCurrentConnectionStatus(jobId, Disconnected)
+            else currentRestoreStatus = REBOOT_DEVICE and newValue = Connected
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+                ' checkrestoreStatus
+                restoreNotifProc -> odlSIAE : backup-and-restore-status
+                alt success
+                    restoreNotifProc -> elkRJob : updateRestoreRecord(jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary : updateNeSummaryCompleted (jobId, mountname, endtime)
+                else failure
+                    restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary :  updateNeSummaryFailed (jobId, mountname, endtime)
+                end
+            end
+        else newValue = RESTORE_STATUS_TYPE_FAILED || newValue = RESTORE_STATUS_TYPE_ABORTING
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+            restoreNotifProc -> elkSummary : updateNeSummaryFailed (jobId, mountname, endtime)
+            restoreNotifProc -> eatlTraceLog : jobId
+        end
+
+        restoreNotifProc --> regardNewDevice : completed
+
+    else SIAE
+        regardNewDevice -> restoreNotifProc : processNotificationSiae(jobId, notification)
+
+        alt currentRestoreStatus = PERFORM_RESTORE and newValue = RESTORE_STATUS_TYPE_DOWNLOADED
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, APPLY_RESTORE)
+        else currentRestoreStatus = PERFORM_RESTORE and newValue = RESTORE_STATUS_TYPE_COMPLETED
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, CONFIRM_RESTORE)
+        else currentRestoreStatus = APPLY_RESTORE and newValue = RESTORE_STATUS_TYPE_RESTARTING
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, REBOOT_DEVICE)
+        else currentRestoreStatus = REBOOT_DEVICE and newValue = Disconnected
+            restoreNotifProc -> elkRJob : updateDeviceConnectionStatus(jobId, Disconnect)
+        else currentRestoreStatus = REBOOT_DEVICE and newValue = Connect
+            restoreNotifProc -> elkRJob : updateDeviceConnectionStatus(jobId, Connect)
+            ' Checke restore status
+            restoreNotifProc -> odlSIAE : backup-and-restore-status
+            alt success
+                restoreNotifProc -> elkRJob : updateRestoreRecord(jobId, restoreStepValue)
+                restoreNotifProc -> elkSummary : updateNeSummaryCompleted (jobId, mountname, endtime)
+            else failure
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+                restoreNotifProc -> elkSummary :  updateNeSummaryFailed (jobId, mountname, endtime)
+            end
+        else newValue = RESTORE_STATUS_TYPE_FAILED || newValue = RESTORE_STATUS_TYPE_ABORTING
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+            restoreNotifProc -> elkSummary : updateNeSummaryFailed (jobId, mountname, endtime)
+            restoreNotifProc -> eatlTraceLog : jobId
+        end
+        restoreNotifProc --> regardNewDevice : completed/failure
+
+    else Huawei
+        regardNewDevice -> restoreNotifProc : processNotificationHuawei(jobId, notification)
+        alt currentRestoreStep = PERFORM_RESTORE and newValue = RESTORE_STATUS_TYPE_DOWNLOADED
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, RESTORE_STATUS_TYPE_DOWNLOADED)
+            restoreNotifProc -> odlHuawei : confirm-restoration to ODL
+            alt success
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep
+                restoreNotifProc -> elkSummary : updateNeSummaryCompleted
+                
+                restoreNotifProc -> odlSIAE : backup-and-restore-status
+                alt success
+                    restoreNotifProc -> elkRJob : updateRestoreRecord(jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary : updateNeSummaryCompleted (jobId, mountname, endtime)
+                else failure
+                    restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+                    restoreNotifProc -> elkSummary :  updateNeSummaryFailed (jobId, mountname, endtime)
+                end
+            else failure
+                restoreNotifProc -> elkRJob : updateCurrentRestoreStep
+                restoreNotifProc -> elkSummary : updateNeSummaryFailed
+            end
+
+        else newValue = RESTORE_STATUS_TYPE_FAILED || newValue = RESTORE_STATUS_TYPE_ABORTING
+            restoreNotifProc -> elkRJob : updateCurrentRestoreStep (jobId, restoreStepValue)
+            restoreNotifProc -> elkSummary : updateNeSummaryFailed (jobId, mountname, endtime)
+            restoreNotifProc -> eatlTraceLog : jobId
+        end
+
+        restoreNotifProc --> regardNewDevice : completed/failure
+
+    else Unsupported vendor
+        regardNewDevice -> regardNewDevice : Skip job
+    end
+
+end
+
+@enduml

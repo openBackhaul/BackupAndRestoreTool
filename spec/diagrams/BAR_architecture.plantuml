@@ -1,0 +1,58 @@
+@startuml BAR Application
+
+title Backup & Restore — Architecture Overview
+
+' skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam roundcorner 15
+
+
+rectangle "B&R App" as BAR_APP  {
+  component "B&R GUI" as BAR_GUI
+  component "B&R Interface" as BAR_API
+}
+
+rectangle "OpenBackhaul Interfaces" as OB {
+  component MWDI
+  component NP
+  database ELK
+  rectangle "Tiny App Controller" as TAC {
+    component AA
+    component "EAT Log" as EAT
+    component "OAM Log" as OAM
+    component RO
+    component ALT
+    AA -[hidden]down- RO
+    RO -[hidden]down- ALT
+    EAT -[hidden]right- RO
+    OAM -[hidden]right- ALT
+    EAT -[hidden]down- OAM
+  }
+
+  MWDI -[hidden]right- NP
+  'NP -[hidden]right- ELK
+  'ELK -[hidden]right- TAC
+}
+
+component "ODL Controller" as ODL
+
+' BAR references
+BAR_GUI --> BAR_API
+BAR_API --> ELK
+BAR_API --> MWDI
+BAR_API --> TAC
+BAR_API --> ODL
+
+' NP References
+NP --> BAR_API
+NP --> MWDI
+NP <--> ODL
+
+' MWDI references
+MWDI --> ELK
+MWDI --> ODL
+
+OB -[hidden]down- ODL
+
+@enduml

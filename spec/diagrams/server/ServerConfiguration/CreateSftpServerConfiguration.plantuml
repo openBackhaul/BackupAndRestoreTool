@@ -1,0 +1,160 @@
+@startuml
+title SFTP Server Configuration - Backend Server-Side Flow
+
+hide footbox
+autonumber
+
+<style>
+participant {
+  Padding 25
+}
+</style>
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Backup API Service\n(IndividualServices)" as API
+participant "AccessAdministration" as AA
+participant "Request Validator" as Validator
+participant "ServerConfigurationService" as SCS
+participant "Target SFTP Server" as SFTP
+database "Elasticsearch\nserver-configuration" as ES
+participant "ExecutionAndTraceLog\n(EATL)" as EATL
+
+== 1. Request Processing & Authentication ==
+
+-> API : POST /v1/regard-sftp-server-configuration
+
+note right of API
+Headers:
+- Authorization (BasicAuth)
+- user, originator
+- x-correlator, trace-indicator, customer-journey
+
+Body:
+{
+  server-name,
+  destination-url,
+  username-at-file-server,
+  password-at-file-server,
+  ssh-key,
+  retention-period
+}
+end note
+
+API -> AA : POST /v1/approve-basic-auth-request
+AA --> API : Authorization result
+
+alt Authorization successful
+
+    API -> Validator : Validate OpenAPI request schema
+
+    note right of Validator
+    Validate:
+    - server-name (3-63 letters)
+    - destination-url (sftp://IP:Port/Dir)
+    - username-at-file-server (3-32 chars)
+    - password-at-file-server (required)
+    - ssh-key (required)
+    - retention-period (optional integer)
+    end note
+
+    alt Valid request
+
+        == 2. Initialization & Duplicate Check (Fail Fast) ==
+
+        note right of API
+        - Default retention-period = 30 if omitted
+        - Parse destination-url -> host, port (default 22), remotePath
+        end note
+
+        API -> SCS : getDocumentIdAsync({ match: { "server-name": serverName } })
+        SCS -> ES : Search server-configuration index
+        ES --> SCS : Search result (hits / empty, took)
+        SCS --> API : Document lookup result
+
+        alt Server name does not exist
+
+            == 3. SFTP Pre-Checks ==
+
+            API -> SCS : performPreChecks(config, remotePath)
+
+            SCS -> SFTP : 1. connect(host, port, username, password)
+            SFTP --> SCS : connectivity = true
+
+            SCS -> SFTP : 2. list(remotePath)
+            SFTP --> SCS : directoryExists = true
+
+            SCS -> SFTP : 3. put(.tmp_check_<ts>) & delete
+            SFTP --> SCS : readWritePermission = true
+
+            SCS -> SFTP : 4. exists & get(remotePath/.server-id)
+            SFTP --> SCS : serverId (if present) or null
+
+            SCS -> SFTP : end()
+            SCS --> API : checkpoints { connectivity, directoryExists, readWritePermission, serverId }
+
+            alt SFTP pre-checks passed
+
+                == 4. Server ID Assignment ==
+
+                alt checkpoints.serverId is null
+                    API -> SCS : getServerId() -> "SERVER-<XXXXX>"
+                    API -> SCS : saveServerId(config, remotePath, serverId)
+                    SCS -> SFTP : connect -> put(remotePath/.server-id) -> end()
+                end
+
+                note right of API
+                Assign server-id to request payload:
+                body["server-id"] = serverId
+                end note
+
+                == 5. Server Configuration Persistence ==
+
+                API -> ES : client.index(index="server-configuration", body)
+
+                note right of ES
+                Server document:
+                {
+                  "server-name": "ServerOne",
+                  "server-id": "SERVER-A1B2C",
+                  "destination-url": "sftp://IP:Port/Dir",
+                  "username-at-file-server": "admin",
+                  "password-at-file-server": "********",
+                  "ssh-key": "...",
+                  "retention-period": 30
+                }
+                end note
+
+                ES --> API : Index result
+
+                alt Document created (result == "created")
+                    API -> EATL : recordServiceRequest(status=201, reqBody, execTime)
+                    API -->] : HTTP 201 Created\n(Headers: x-correlator, exec-time, backend-time, life-cycle-state)
+                else Index failed
+                    API -> EATL : recordServiceRequest(status=500, errorBody, execTime)
+                    API -->] : HTTP 500 Internal Server Error
+                end
+
+            else SFTP pre-checks failed
+                SCS --> API : Error with checkpoints
+                API -> EATL : recordServiceRequest(status=400, errorBody, execTime)
+                API -->] : HTTP 400 Bad Request ("SFTP Pre-Checks Failed")
+            end
+
+        else Server name already exists
+            API -> EATL : recordServiceRequest(status=409, errorBody, execTime)
+            API -->] : HTTP 409 Conflict ("Server name already exists")
+        end
+
+    else Invalid request
+        Validator --> API : Schema validation errors
+        API -> EATL : recordServiceRequest(status=400, errorBody, execTime)
+        API -->] : HTTP 400 Bad Request
+    end
+
+else Authorization failed
+    API -> EATL : recordServiceRequest(status=401/403, errorBody, execTime)
+    API -->] : HTTP 401 Unauthorized / 403 Forbidden
+end
+
+@enduml

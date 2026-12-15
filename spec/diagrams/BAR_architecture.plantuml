@@ -7,16 +7,19 @@ skinparam componentStyle rectangle
 skinparam linetype ortho
 skinparam roundcorner 15
 
-
 rectangle "B&R App" as BAR_APP  {
   component "B&R GUI" as BAR_GUI
   component "B&R Interface" as BAR_API
 }
 
+component "ODL Controller" as ODL
+
 rectangle "OpenBackhaul Interfaces" as OB {
   component MWDI
   component NP
   database ELK
+  queue KAFKA
+
   rectangle "Tiny App Controller" as TAC {
     component AA
     component "EAT Log" as EAT
@@ -35,7 +38,7 @@ rectangle "OpenBackhaul Interfaces" as OB {
   'ELK -[hidden]right- TAC
 }
 
-component "ODL Controller" as ODL
+
 
 ' BAR references
 BAR_GUI --> BAR_API
@@ -43,15 +46,18 @@ BAR_API --> ELK
 BAR_API --> MWDI
 BAR_API --> TAC
 BAR_API --> ODL
+BAR_API --> KAFKA
 
 ' NP References
-NP --> BAR_API
-NP --> MWDI
+' NP --> BAR_API
+'NP --> MWDI
 NP <--> ODL
+NP --> KAFKA
 
 ' MWDI references
 MWDI --> ELK
 MWDI --> ODL
+MWDI --> KAFKA
 
 OB -[hidden]down- ODL
 

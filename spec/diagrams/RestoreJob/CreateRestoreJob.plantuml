@@ -435,56 +435,56 @@ Recovery of the active in-memory list
 after restart is not guaranteed.
 end note
 
-== 9. Backend Job Query APIs ==
+' == 9. Backend Job Query APIs ==
 
--> API : POST /v1/list-restore-jobs-in-gui
+' -> API : POST /v1/list-restore-jobs-in-gui
 
-API -> J : Query by filters and page
+' API -> J : Query by filters and page
 
-J --> API : Restore job list
+' J --> API : Restore job list
 
-API -->] : Job ID, device, requestor, step, status and times
+' API -->] : Job ID, device, requestor, step, status and times
 
--> API : POST /v1/list-latest-restores-metadata-of-device-in-gui
+' -> API : POST /v1/list-latest-restores-metadata-of-device-in-gui
 
-API -> J : Retrieve device history
+' API -> J : Retrieve device history
 
-J --> API : Latest restore records
+' J --> API : Latest restore records
 
-API -->] : Restore history
+' API -->] : Restore history
 
--> API : POST /v1/list-failure-transaction-logs-in-gui
+' -> API : POST /v1/list-failure-transaction-logs-in-gui
 
-API -->] : Failure details where available
+' API -->] : Failure details where available
 
-== 10. Device Discovery and Backup History APIs ==
+' == 10. Device Discovery and Backup History APIs ==
 
--> API : POST /v1/list-devices-for-on-demand-backup-restore-in-gui
+' -> API : POST /v1/list-devices-for-on-demand-backup-restore-in-gui
 
-API -> M : /v1/provide-list-of-connected-devices
+' API -> M : /v1/provide-list-of-connected-devices
 
-M --> API : Connected device list
+' M --> API : Connected device list
 
-API -> M : /v1/provide-device-status-metadata
+' API -> M : /v1/provide-device-status-metadata
 
-M --> API : Device status metadata
+' M --> API : Device status metadata
 
-API -> D : Read backup-restore-status-summary
+' API -> D : Read backup-restore-status-summary
 
-D --> API : Device summaries
+' D --> API : Device summaries
 
-API -->] : Merge inventory and cached devices, filter and page
+' API -->] : Merge inventory and cached devices, filter and page
 
--> API : POST /v1/retrieve-device-details-in-gui
+' -> API : POST /v1/retrieve-device-details-in-gui
 
-API -->] : Device details
+' API -->] : Device details
 
--> API : POST /v1/list-latest-backups-metadata-of-device-in-gui
+' -> API : POST /v1/list-latest-backups-metadata-of-device-in-gui
 
-API -> B : Look up backup history for the mount
+' API -> B : Look up backup history for the mount
 
-B --> API : Backup history
+' B --> API : Backup history
 
-API -->] : Latest device backups
+' API -->] : Latest device backups
 
 @enduml

@@ -18,7 +18,7 @@ participant "Job Orchestrator" as Orchestrator
 database "Elasticsearch\nbackup-jobs" as JobES
 database "Elasticsearch\nne-executions" as NEES
 participant "MWDI" as MWDI
-participant "Notifications" as Notifications
+participant "Notifications (Cache)" as Notifications
 participant "kafka" as kafka
 participant "ODL Controller" as ODL
 

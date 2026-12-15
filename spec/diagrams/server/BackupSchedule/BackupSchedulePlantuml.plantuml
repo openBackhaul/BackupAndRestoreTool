@@ -23,7 +23,7 @@ database "Elasticsearch\nne-executions" as NEES
 
 participant "MWDI" as MWDI
 participant "ODL Controller" as ODL
-participant "Notifications" as Notifications
+participant "Notifications (Cache)" as Notifications
 queue "Kafka" as Kafka
 
 == 1. Schedule Request Processing ==

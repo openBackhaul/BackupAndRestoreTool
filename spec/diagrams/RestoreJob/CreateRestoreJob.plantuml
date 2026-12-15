@@ -1,0 +1,490 @@
+@startuml
+title Restore Job - Backend Server-Side Flow
+
+hide footbox
+autonumber
+
+skinparam participantPadding 25
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Restore API Service" as API
+participant "AccessAdministration" as AA
+participant "Restore Validator" as V
+
+database "Elasticsearch\nbackup-job-nes-execution" as B
+database "Elasticsearch\nserver-configuration" as C
+participant "Restore Orchestrator" as RS
+database "Elasticsearch\nrestore-nes-metadata" as J
+
+database "Elasticsearch\nbackup-restore-status-summary" as D
+participant "MWDI" as M
+participant "SFTP Server" as S
+participant "Mediator" as T
+participant "ODL Controller" as O
+participant "Notifications" as N
+queue "Kafka" as K
+participant "Restore Job Watcher" as W
+participant "EATL" as E
+
+== 1. Restore Request Processing ==
+
+-> API : POST /v1/restore
+
+API -> AA : POST /v1/approve-basic-auth-request
+note right of AA
+Authorization follows the backup design.
+Verify the restore integration at deployment.
+end note
+
+AA --> API : Authorization result
+
+alt Authorization successful
+
+    API -> V : Validate restore request
+
+    note right of V
+    Validate:
+    - Mount name
+    - Backup job ID
+    - Vendor and model
+    - Required parameters
+    end note
+
+    alt Valid request
+
+        API -> RS : Initialize restore metadata
+
+        RS -> RS : Generate restoreJobId and set requestor and startTime
+
+        == 2. Backup File Validation ==
+
+        RS -> B : Fetch device backup execution
+
+        note right of B
+        Document ID:
+        {backupJobId}-{mountName}
+        Required status:
+        COMPLETED
+        end note
+
+        B --> RS : Backup file, server and firmware metadata
+
+        RS -> C : Resolve backup server by name
+
+        C --> RS : SFTP server configuration
+
+        RS -> S : Check backup file availability
+
+        note right of S
+        Huawei:
+        Match configured file extension.
+        SIAE and Ericsson:
+        Check stored file path.
+        end note
+
+        S --> RS : File validation result
+
+        == 3. Device Eligibility Validation ==
+
+        note over RS,O
+        Stop at the first failed check. Only run subsequent checks on success.
+        end note
+
+        RS -> M : /v1/provide-list-of-connected-devices
+
+        M --> RS : Connected device list
+
+        RS -> M : /v1/provide-device-status-metadata
+
+        M --> RS : Device metadata
+
+        RS -> RS : Compare active firmware with backup firmware
+
+        RS -> B : Check ONGOING backup for mount
+
+        RS -> J : Check ONGOING restore for mount
+
+        RS -> O : GET backup-and-restore-status
+
+        O --> RS : Operation statuses and readiness
+
+        note right of O
+        Required:
+        - Backup IDLE or COMPLETED
+        - Restore IDLE, COMPLETED or FAILED
+        - Readiness READY
+        end note
+
+        alt All prechecks passed
+
+            == 4. Restore Job Creation ==
+
+            RS -> RS : Register in active restore metadata list
+
+            RS -> J : Store restore job
+
+            note right of J
+            Restore job document:
+            {
+              restoreJobId,
+              mountName,
+              backupJobId,
+              vendor,
+              model,
+              requestor,
+              deviceConnectionStatus,
+              deviceRestoreStatus: ONGOING,
+              currentRestoreStep: PERFORM_RESTORE,
+              startTime
+            }
+            end note
+
+            alt Job persisted
+
+                J --> RS : Restore job created
+
+                RS --> API : Restore metadata
+
+                API -->] : HTTP 202 Accepted
+
+                note right of API
+                Response:
+                {
+                  restore-job-id,
+                  mount-name,
+                  current-restore-step,
+                  device-restore-status,
+                  device-connection-status
+                }
+                end note
+
+            else Persistence failed
+
+                API -->] : Restore job creation error
+
+            end
+
+        else Precheck failed
+
+            RS --> API : Return first validation failure
+
+            API -->] : Restore not initiated
+
+        end
+
+    else Invalid request
+
+        V --> API : Validation errors
+
+        API -->] : HTTP 400
+
+    end
+
+else Authorization failed
+
+    API -->] : Authorization error
+
+end
+
+== 5. Restore Job Execution ==
+
+alt Restore job accepted
+
+    API -> RS : Execute restore job asynchronously
+
+    == 5.1 Backup File Preparation ==
+
+    alt SIAE or Ericsson
+
+        RS -> S : Read backup from SFTP server
+
+        RS -> T : Transfer backup to mediator server
+
+        note right of T
+        Use configured mediator.
+        Append directory slash for AGS20.
+        Fall back to a temporary file
+        if stream transfer fails.
+        end note
+
+        T --> RS : Transfer result
+
+    else Huawei
+
+        RS -> RS : Use source SFTP details directly
+
+    end
+
+    alt Source ready
+
+        == 5.2 Device Restore Invocation ==
+
+        RS -> O : Invoke restore-system RPC
+
+        note right of O
+        POST /rests/operations/
+        network-topology:network-topology/
+        topology=topology-netconf/
+        node={nodename}/yang-ext:mount/
+        backup-and-restore-1-0:restore-system
+        Request:
+        {
+          "input": {
+            "source-uri": "<sftp://path>",
+            "filename": "<filename>",
+            "username-at-file-server": "<username>",
+            "password-at-file-server": "<password>",
+            "ssh-key": "<if applicable>"
+          }
+        }
+        end note
+
+        alt RPC accepted
+
+            O --> RS : HTTP 204 Restore request accepted
+
+            == 5.3 Restore Notification Processing ==
+
+            loop While restore is active and awaiting notifications
+
+                O -> K : Publish restore status notification
+
+                K -> N : Deliver attribute-value-change
+
+                N -> N : Parse, deduplicate and locate active mount
+
+                N -> J : Mark older competing jobs FAILED if present
+
+                alt Device reports FAILED or ABORTING
+
+                    N -> J : FAILED with last step and endTime
+
+                    N -> D : Update device summary
+
+                    N -> E : Report failure
+
+                else Progress notification
+
+                    == 5.4 Vendor-Specific Restore Steps ==
+
+                    alt Ericsson ML6600 or MLTN on COMPLETED
+
+                        N -> J : APPLY_RESTORE
+
+                        N -> O : POST apply-restored-configuration
+
+                        O --> N : Apply result
+
+                        N -> J : On HTTP 204 set REBOOT_DEVICE
+
+                    else Ericsson ML6352 on DOWNLOADED
+
+                        N -> J : REBOOT_DEVICE
+
+                    else SIAE
+
+                        N -> N : DOWNLOADING waits
+
+                        N -> J : DOWNLOADED to APPLY_RESTORE
+
+                        N -> J : COMPLETED to CONFIRM_RESTORE
+
+                        N -> J : RESTARTING to REBOOT_DEVICE
+
+                    else Huawei on DOWNLOADED
+
+                        N -> J : CONFIRM_RESTORE
+
+                        N -> O : POST confirm-restoration
+
+                        O --> N : HTTP 204 allows final check
+
+                        end
+
+                    alt Apply or confirm rejected
+
+                        N -> J : Record FAILED with step and cause
+
+                        N -> E : Report transaction
+
+                    else Continue processing
+
+                        opt Reboot step for Ericsson or SIAE
+
+                            N -> J : Track disconnect followed by reconnect
+
+                        end
+
+                    end
+
+                end
+
+            end
+
+            == 6. Restore Job Completion ==
+
+            opt Final check required
+
+                N -> N : Wait 60 seconds after reconnect or Huawei confirmation
+
+                loop Up to six status reads, two minutes between failed reads
+
+                    N -> O : GET backup-and-restore-status
+
+                    O --> N : Device state or read error
+
+                end
+
+                alt Explicit failure or exhausted reads
+
+                    N -> J : FAILED with endTime and reason
+
+                    N -> E : Failure transaction
+
+                else HTTP 200 without FAILED in reference handler
+
+                    N -> J : COMPLETED for both status and step, endTime
+
+                    note right of J
+                    The handler accepts a non-FAILED
+                    HTTP 200 result even when the
+                    operation status is missing.
+                    end note
+
+                end
+
+                N -> D : Update lastRestoreJobId, lastRestoreTime and lastRestoreStatus
+
+                N -> N : Maintain history and clear active metadata
+
+                note right of J
+                Terminal update:
+                - deviceRestoreStatus
+                - currentRestoreStep
+                - endTime
+                - errorMessage on failure
+                end note
+
+            end
+
+        else RPC rejected
+
+            O --> RS : Restore invocation error
+
+            RS -> N : Process restore failure
+
+            N -> J : Set FAILED, endTime and errorMessage
+
+            N -> D : Update last restore status
+
+            RS -> E : Send failure transaction
+
+        else RPC exception
+
+            RS -> RS : Log exception and retain pending outcome
+
+        end
+
+    else Mediator transfer exception
+
+        RS -> RS : Log preparation error
+
+        note right of RS
+        An exception may leave the job
+        ONGOING until the watcher runs.
+        end note
+
+    end
+
+end
+
+== 7. Restore Job Timeout Monitoring ==
+
+loop Every two minutes from service initialization
+
+    W -> J : Search ONGOING restore jobs
+
+    note right of W
+    RestoreTimeOut in hours
+    Default in reference configuration: 1
+    Compare with elapsed time since startTime.
+    end note
+
+    opt Elapsed time exceeds configured limit
+
+        W -> J : Mark FAILED with timeout
+
+        W -> E : Send timeout transaction
+
+    end
+
+end
+
+== 8. Application Restart ==
+
+... Application restart ...
+
+API -> K : Start consumer after embedding
+
+API -> W : Initialize restore watcher
+
+note over RS,W
+The watcher reads persisted ONGOING jobs.
+Recovery of the active in-memory list
+after restart is not guaranteed.
+end note
+
+' == 9. Backend Job Query APIs ==
+
+' -> API : POST /v1/list-restore-jobs-in-gui
+
+' API -> J : Query by filters and page
+
+' J --> API : Restore job list
+
+' API -->] : Job ID, device, requestor, step, status and times
+
+' -> API : POST /v1/list-latest-restores-metadata-of-device-in-gui
+
+' API -> J : Retrieve device history
+
+' J --> API : Latest restore records
+
+' API -->] : Restore history
+
+' -> API : POST /v1/list-failure-transaction-logs-in-gui
+
+' API -->] : Failure details where available
+
+' == 10. Device Discovery and Backup History APIs ==
+
+' -> API : POST /v1/list-devices-for-on-demand-backup-restore-in-gui
+
+' API -> M : /v1/provide-list-of-connected-devices
+
+' M --> API : Connected device list
+
+' API -> M : /v1/provide-device-status-metadata
+
+' M --> API : Device status metadata
+
+' API -> D : Read backup-restore-status-summary
+
+' D --> API : Device summaries
+
+' API -->] : Merge inventory and cached devices, filter and page
+
+' -> API : POST /v1/retrieve-device-details-in-gui
+
+' API -->] : Device details
+
+' -> API : POST /v1/list-latest-backups-metadata-of-device-in-gui
+
+' API -> B : Look up backup history for the mount
+
+' B --> API : Backup history
+
+' API -->] : Latest device backups
+
+@enduml

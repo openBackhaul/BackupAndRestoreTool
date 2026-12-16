@@ -1,0 +1,81 @@
+@startuml BAR Application
+
+title Backup & Restore (2.0) — Architecture Overview
+
+' skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam roundcorner 15
+
+component "B&R miniGUI" as BAR_GUI
+
+component "API GW" as APIGW
+' rectangle "B&R App" as BAR_APP  {
+'   component "B&R miniGUI" as BAR_GUI
+'   '
+' }
+
+component "ODL Controller" as ODL
+
+rectangle "OpenBackhaul Interfaces" as OB {
+  component MWDI
+  component MWDG
+  component "B&R Interface" as BAR_API
+  database ELK
+  note bottom of ELK
+  Used to store:
+  - Backup results
+  - Restore status (T.B.C.)
+  - List of NEs (last backup time)
+  - TBD
+  end note
+  
+
+  rectangle "Tiny App Controller" as TAC {
+    component "EAT Log" as EAT
+    component "OAM Log" as OAM
+    component RO
+    component ALT
+    RO -[hidden]down- ALT
+    EAT -[hidden]right- RO
+    OAM -[hidden]right- ALT
+    EAT -[hidden]down- OAM
+  }
+}
+
+' BAR references
+BAR_GUI --> BAR_API 
+
+note left of BAR_GUI
+BAR Gui will interact with BAR Interface mainly for:
+- Backup monitoring
+- Backup on demand
+- Restore operation
+end note
+note left of APIGW
+BAR Gui will request user authentication to external service
+end note
+
+
+' BAR GUI references
+BAR_GUI <--> APIGW
+
+' BAR App References
+BAR_API --> ELK
+BAR_API --> MWDI
+BAR_API --> TAC
+BAR_API --> MWDG
+
+' MWDI references
+MWDI --> ODL
+
+' MWDG references
+MWDG --> ODL
+
+
+
+OB -[hidden]down- ODL
+
+' ODL controller on the bottom
+
+@enduml

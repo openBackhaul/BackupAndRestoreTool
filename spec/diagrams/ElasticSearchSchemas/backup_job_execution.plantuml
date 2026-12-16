@@ -1,0 +1,37 @@
+@startjson backup-job-execution
+
+#highlight "jobId"
+#highlight "jobName"
+{
+    "jobId":"job-c0Iv2hgc0P",
+    "jobName":"job-Eric-Huaw-Siae-20260514-0500",
+    "jobCreatedTime":"2026-05-14T05:00:00.343Z",
+    "scheduleId":"schedule-uFcNcL9rsv",
+    "scheduleName":"Backup_Eric_Huaw_Siae_20260513_1132",
+    "devicesApplicable":[
+        {
+            "vendor":"Ericsson",
+            "model":["ML6352", "ML6600", "MLTN"]
+        },
+        {
+            "vendor":"SIAE",
+            "model":["ALFO80", "ALCPlus2e", "AGS20", "AGS20L"]
+        },
+        {
+            "vendor":"Huawei",
+            "model":["RTN950", "RTN905", "RTN380", "RTN380AX", "RTN380H"]
+        }
+    ],
+    "status":"PARTIAL",
+    "totalDevices":11,
+    "succeededDevices":5,
+    "failedDevices":2,
+    "abortedDevices":0,
+    "jobUpdatedTime":"2026-05-14T09:40:14.392Z",
+    "startTime":"2026-05-14T05:00:03.816Z",
+    "ongoingDevices":0,
+    "idleDevices":0,
+    "endTime":"2026-05-14T09:40:15.006Z"
+}
+
+@endjson

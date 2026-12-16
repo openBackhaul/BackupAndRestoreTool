@@ -1,0 +1,17 @@
+@startjson
+#highlight "mountName"
+{
+    "mountName":"51XXX0005",
+    "vendor":"Huawei",
+    "model":"RTN950",
+    "backupJobId":"job-hcsg15_Kck",
+    "restoreJobId":"job-restore-r17ChDnYUR",
+    "requestor":"User Name",
+    "startTime":"2026-04-02T17:30:16.713Z",
+    "deviceConnectionStatus":"connected",
+    "deviceRestoreStatus":"FAILED",
+    "currentRestoreStep":"CONFIRM_RESTORE",
+    "errorMessage":"Timed out: did not complete within 2h",
+    "endTime":"2026-04-20T05:16:14.622Z"
+}
+@endjson

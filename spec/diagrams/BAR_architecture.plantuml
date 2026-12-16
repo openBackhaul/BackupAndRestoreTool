@@ -1,0 +1,60 @@
+@startuml BAR Application
+
+title Backup & Restore — Architecture Overview
+
+' skinparam shadowing false
+' skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam roundcorner 15
+
+package "B&R App" as BAR_APP {
+  component "B&R GUI" as BAR_GUI
+  component "B&R Interface" as BAR_API
+}
+
+component "ODL\nController" as ODL
+
+rectangle "OpenBackhaul Interfaces" as OB {
+  component MWDI
+  component NP
+  database ELK
+  queue "Kafka Queue" as KAFKA
+
+  package "Tiny App Controller" as TAC {
+    component AA
+    component "EAT Log" as EAT
+    component "OAM Log" as OAM
+    component RO
+    component ALT
+    AA -[hidden]down- RO
+    RO -[hidden]down- ALT
+    EAT -[hidden]right- RO
+    OAM -[hidden]right- ALT
+    EAT -[hidden]down- OAM
+  }
+}
+
+' BAR references
+BAR_GUI --> BAR_API: Populate GUI
+
+BAR_API --> ELK
+BAR_API --> MWDI: Store B&R info
+BAR_API --> TAC
+BAR_API --> ODL
+BAR_API -> KAFKA
+
+  ' activate KAFKA
+  '   note over KAFKA
+  '     Populates DomainController
+  '     from ElasticSearch
+  '   end note
+  ' deactivate KAFKA
+
+' NP References
+NP <--> ODL
+NP --> KAFKA
+
+
+OB -[hidden]down- ODL
+
+@enduml

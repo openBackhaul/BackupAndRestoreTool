@@ -1,0 +1,18 @@
+@startjson
+{
+    "startTime":"2026-05-11T09:57:18.052Z",
+    "jobId":"job-bU0PXpAanx",
+    "mountName":"COXXYYY",
+    "scheduleId":"schedule-ZUUKLwxNgh",
+    "deviceBackupStatus":"FAILED",
+    "deviceConnectionStatus":"connected",
+    "retryAttempt":0,
+    "retryEligible":true,
+    "model":"RTN950",
+    "vendor":"Huawei",
+    "firmwareVersion":"V100R020C10SPC210",
+    "backupFileStoredServerName":"TestBox",
+    "errorMessage":"Timed out - did not receive completion notification",
+    "endTime":"2026-05-11T10:08:16.914Z"
+}
+@endjson

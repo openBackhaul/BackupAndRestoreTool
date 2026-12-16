@@ -1,0 +1,35 @@
+@startjson
+#hightlight "mountName"
+{
+    "mountName":"CO0XXYY",
+    "vendor":"Huawei",
+    "model":"RTN950",
+    "lastBackupJobId":"job-150sovPMor",
+    "firmwareVersion":"V100R020C10SPC210",
+    "lastBackupTime":"2026-11-26T08:24:27.515Z",
+    "lastBackupStatus":"COMPLETED",
+    "latestBackups":[
+        {
+            "backupStatus":"COMPLETED",
+            "backupJobId":"job-7NTee3yH3f",
+            "backupServerName":"TestBox",
+            "backupFilePath":"sftp://127.0.0.1/test/backups/Huawei_RTN950_CO0XYY/job-7NTee3yH3f",
+            "backupTime":"2026-11-06T03:13:31.897Z",
+            "firmwareVersion":"V100R020C10SPC210",
+            "backupFileName":"dbf.pkg"
+        },
+        {
+            "backupStatus":"COMPLETED",
+            "backupJobId":"job-XONmPpsJie",
+            "backupServerName":"TestBackup",
+            "backupFilePath":"sftp://127.0.0.1/test/backups/Huawei_RTN950_CO0XYY/job-XONmPpsJie",
+            "backupTime":"2026-11-25T11:53:30.415Z",
+            "firmwareVersion":"V100R020C10SPC210",
+            "backupFileName":"dbf.pkg"
+        }
+    ],
+    "latestRestores":[
+
+    ]
+}
+@endjson

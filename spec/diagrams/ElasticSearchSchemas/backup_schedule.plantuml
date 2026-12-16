@@ -1,0 +1,31 @@
+@startjson Schedule Data
+#highlight "scheduleName"
+{
+    "scheduleName":"Backup_Example_20260511_1100",
+    "serverName":"TestServer",
+    "devicesApplicable":[
+        {
+            "vendor":"Ericsson",
+            "model":["ML6352", "ML6600", "MLTN"]
+        },
+        {
+            "vendor":"SIAE",
+            "model":["ALFO80", "ALCPlus2e", "AGS20", "AGS20L"]
+        },
+        {
+            "vendor":"Huawei",
+            "model":["RTN950", "RTN905", "RTN380", "RTN380AX", "RTN380H"]
+        }
+    ],
+    "frequency":"ONCE",
+    "timeZone":"CET",
+    "forceUpload":true,
+    "runOnceAt":"2026-05-11T11:02:00.000+02:00",
+    "scheduleId":"schedule-EBXtgcbNDu",
+    "status":"COMPLETED",
+    "createdByUser":"testing",
+    "createdTime":"2026-05-11T09:00:26.693Z",
+    "lastRunTime":"2026-05-11T09:02:00.758Z",
+    "lastModifiedTime":"2026-05-11T09:02:00.758Z"
+}
+@endjson

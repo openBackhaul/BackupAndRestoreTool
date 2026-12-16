@@ -1,0 +1,13 @@
+@startjson
+#highlight "server-name"
+{
+    "server-name":"Demo Server",
+    "destination-url":"sftp://127.0.0.1:22//home/testbox/test/vendpr/",
+    "username-at-file-server":"siaemed",
+    "password-at-file-server":"Backup&Restore",
+    "ssh-key":"-",
+    "retention-period":30,
+    "server-id":"SERVER-4IRLT"
+}
+
+@endjson

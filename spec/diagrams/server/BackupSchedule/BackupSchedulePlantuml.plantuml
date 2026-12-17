@@ -1,0 +1,537 @@
+@startuml
+title Backup Schedule - Backend Server-Side Flow
+
+hide footbox
+autonumber
+
+skinparam participantPadding 25
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+
+participant "Backup API Service" as API
+participant "AccessAdministration" as AA
+participant "Schedule Validator" as Validator
+participant "Recurrence/Cron Builder" as Builder
+
+database "Elasticsearch\nbackup-schedules" as ES
+
+participant "Node Schedule\n(npm package)" as Scheduler
+participant "Job Orchestrator" as Orchestrator
+
+database "Elasticsearch\nbackup-jobs" as JobES
+database "Elasticsearch\nne-executions" as NEES
+
+participant "SFTP Server" as DestSFTP
+participant "Mediator" as Mediator
+participant "MWDI" as MWDI
+participant "ODL Controller" as ODL
+participant "Notifications\n(Cache)" as Notifications
+queue "Kafka" as Kafka
+participant "EATL" as EATL
+
+== 1. Schedule Request Processing ==
+
+-> API : POST /v1/regard-backup-schedule
+
+API -> AA : POST /v1/approve-basic-auth-request
+AA --> API : Authorization result
+
+alt Authorization successful
+
+    API -> Validator : Validate schedule request
+
+    note right of Validator
+    Validate:
+    - Schedule name
+    - Server name
+    - Frequency
+    - Execution time
+    - Timezone
+    - Vendor / Model
+    - Required parameters
+    end note
+
+    alt Valid request
+
+        == 2. Recurrence Rule Generation ==
+
+        API -> Builder : Build recurrence rule
+
+        note right of Builder
+        - Convert timezone to UTC
+        - Normalize execution time
+        - Generate RecurrenceRule / Cron
+        - Calculate next execution time
+        end note
+
+        Builder --> API : Internal schedule rule
+
+        == 3. Schedule Persistence ==
+
+        API -> ES : Store backup schedule
+
+        note right of ES
+        Schedule document:
+        {
+          scheduleId,
+          scheduleName,
+          serverName,
+          frequency,
+          runAtTime,
+          timezone,
+          cronExpression,
+          status,
+          createdTime,
+          createdByUser,
+          nextRunTime
+        }
+        end note
+
+        ES --> API : Schedule persisted
+
+        == 4. In-Memory Schedule Registration ==
+
+        API -> Scheduler : Register recurrence rule
+
+        note right of Scheduler
+        node-schedule:
+        - Register in-memory job
+        - Associate scheduleId
+        - Track next execution
+        end note
+
+        Scheduler --> API : Registration result
+
+        API -->] : Schedule creation response
+
+    else Invalid request
+        Validator --> API : Validation errors
+        API -->] : HTTP 400
+    end
+
+else Authorization failed
+    API -->] : Authorization error
+end
+
+== 5. Scheduled Job Trigger ==
+
+... Scheduled execution time ...
+
+Scheduler -> Orchestrator : Trigger backup schedule(scheduleId)
+
+Orchestrator -> ES : Fetch schedule configuration
+ES --> Orchestrator : Schedule details
+
+alt Schedule is ACTIVE
+
+    == 6. Device Discovery ==
+
+    Orchestrator -> MWDI : /v1/provide-list-of-connected-devices
+
+    MWDI --> Orchestrator : Connected device list
+
+    Orchestrator -> MWDI : /v1/provide-device-status-metadata
+
+    note right of Orchestrator
+    Request:
+    {
+      mount-name-list: []
+    }
+    end note
+
+    MWDI --> Orchestrator : Device status metadata
+
+    == 7. Device Eligibility Filtering ==
+
+    Orchestrator -> Orchestrator : Filter eligible devices
+
+    note right of Orchestrator
+    Filtering criteria:
+    - Connected devices
+    - Vendor
+    - Model
+    - Device availability
+    end note
+
+    == 8. Backup Job Creation ==
+
+    Orchestrator -> JobES : Create backup job
+
+    note right of JobES
+    Job document:
+    {
+      jobId,
+      scheduleId,
+      vendor,
+      model,
+      totalNEs,
+      succeededNEs,
+      failedNEs,
+      abortedNEs,
+      status,
+      startTime,
+      endTime,
+      jobCreatedTime,
+      jobUpdatedTime
+    }
+    end note
+
+    JobES --> Orchestrator : Job created
+
+    == 8.5 Vendor & Mediator Server Resolution ==
+
+    loop For each vendor group in eligible devices
+
+        Orchestrator -> Orchestrator : Resolve vendor destination server
+
+        note right of Orchestrator
+        SIAE or Ericsson:
+        - Uses the vendor Mediator server
+          (profile: <vendor>MediatorDestinationUrl,
+          <vendor>MediatorUserName,
+          <vendor>MediatorPassword,
+          <vendor>MediatorSshKey)
+
+        Huawei:
+        - Uses the SFTP Server
+          configured on the schedule
+        end note
+
+        alt Vendor server/mediator resolution failed
+
+            Orchestrator -> NEES : Record pre-execution failure for vendor devices
+
+            Orchestrator -> EATL : Report vendor-level backup failure
+
+            note right of EATL
+            POST backup-failure-transaction
+            {
+              scheduleId, jobId, vendor,
+              failureStage: "VENDOR"
+            }
+            end note
+
+        else Resolution succeeded
+
+            alt SIAE or Ericsson
+
+                Orchestrator -> Mediator : Connect (SFTP)
+
+                Mediator --> Orchestrator : Connection status
+
+            else Huawei
+
+                Orchestrator -> DestSFTP : Connect (SFTP)
+
+                DestSFTP --> Orchestrator : Connection status
+
+            end
+
+            alt Connection failed
+
+                Orchestrator -> NEES : Record pre-execution failure for vendor devices
+
+                Orchestrator -> EATL : Report vendor-level backup failure
+
+            else Connection successful
+
+                Orchestrator -> Orchestrator : Continue with device processing for vendor
+
+            end
+
+        end
+
+    end
+
+    == 9. Device Execution Initialization ==
+
+    Orchestrator -> NEES : Create device execution entries
+
+    note right of NEES
+    Execution document:
+    {
+      neId,
+      jobId,
+      status,
+      startTime,
+      retryEligible,
+      retryCount
+    }
+    end note
+
+    NEES --> Orchestrator : Execution entries created
+
+    == 10. Backup Job Execution ==
+
+    Orchestrator -> JobES : Update job status RUNNING
+
+    loop For each eligible device
+
+        Orchestrator -> NEES : Mark device execution RUNNING
+
+        == 10.1 Destination Directory Preparation ==
+
+        alt SIAE or Ericsson
+
+            Orchestrator -> Mediator : Ensure destination directory exists
+
+            Mediator --> Orchestrator : Directory status
+
+        else Huawei
+
+            Orchestrator -> DestSFTP : Ensure destination directory exists
+
+            DestSFTP --> Orchestrator : Directory status
+
+        end
+
+        alt Directory creation failed
+
+            Orchestrator -> NEES : Update device status FAILED
+
+            Orchestrator -> EATL : Report device-level backup failure
+
+            note right of EATL
+            Failure transaction record:
+            {
+              scheduleId, jobId, vendor, model,
+              mountName, failureStage: "DEVICE"
+            }
+            end note
+
+        else Directory ready
+
+            == 10.2 Device Backup Invocation ==
+
+            Orchestrator -> ODL : Invoke backup-system RPC
+
+            note right of ODL
+            POST /rests/operations/
+            network-topology:network-topology/
+            topology=topology-netconf/
+            node={nodename}/yang-ext:mount/
+            backup-and-restore-1-0:backup-system
+
+            Request:
+            {
+              "destination-uri": "sftp://path",
+              "filename": "filename",
+              "username-at-file-server": "username",
+              "password-at-file-server": "password",
+              "ssh-key": "",
+              "force-upload": true
+            }
+            end note
+
+            alt RPC accepted
+
+                ODL --> Orchestrator : Backup request accepted
+
+                == 10.3 Backup Notification Processing ==
+
+                note over ODL,Kafka
+                Device backup progress and completion
+                are reported through notifications.
+                end note
+
+                ODL -> Kafka : Publish backup status notification
+
+                Kafka -> Notifications : Deliver attribute-value-change notification
+
+                Notifications -> Notifications : Parse notification
+
+                Notifications -> Notifications : Identify device and backup status
+
+                alt Backup completed
+
+                    Notifications -> Orchestrator : Backup SUCCESS
+
+                    alt Transfer failed
+
+                        Orchestrator -> NEES : Update device status FAILED
+
+                        Orchestrator -> EATL : Report device-level backup failure
+
+                    else Transfer succeeded
+
+                        Orchestrator -> DestSFTP : Verify backup file at destination (SFTP list)
+
+                        alt Verification failed
+
+                            DestSFTP --> Orchestrator : File missing
+
+                            Orchestrator -> NEES : Update device status FAILED
+
+                            Orchestrator -> EATL : Report device-level backup failure
+
+                        else Verified
+
+                            DestSFTP --> Orchestrator : Backup file name resolved
+
+                            Orchestrator -> NEES : Update device status SUCCEEDED
+
+                        end
+
+                    end
+
+                else Backup failed
+
+                    Notifications -> Orchestrator : Backup FAILED
+
+                    Orchestrator -> NEES : Update device status FAILED
+
+                    Orchestrator -> EATL : Report device-level backup failure
+
+                else Backup ongoing
+
+                    Notifications -> Orchestrator : Backup IN_PROGRESS
+
+                    Orchestrator -> NEES : Update execution progress
+
+                end
+
+            else RPC failed
+
+                ODL --> Orchestrator : Backup invocation error
+
+                Orchestrator -> NEES : Update device status FAILED
+
+                Orchestrator -> EATL : Report device-level backup failure
+
+            end
+
+        end
+
+    end
+
+    == 11. Job Completion ==
+
+    Orchestrator -> NEES : Fetch device execution summary
+
+    NEES --> Orchestrator : Device execution results
+
+    Orchestrator -> Orchestrator : Calculate job outcome
+
+    note right of Orchestrator
+    Aggregate:
+    - Total devices
+    - Succeeded devices
+    - Failed devices
+    - Aborted devices
+
+    Determine final job status
+    end note
+
+    Orchestrator -> JobES : Update final job status
+
+    note right of JobES
+    {
+      status,
+      succeededNEs,
+      failedNEs,
+      abortedNEs,
+      endTime,
+      jobUpdatedTime
+    }
+    end note
+
+    JobES --> Orchestrator : Job updated
+
+else Schedule inactive
+
+    Orchestrator -> Orchestrator : Skip schedule execution
+
+end
+
+== 12. Retry Device Backup ==
+
+-> API : POST /v1/retry-backup-of-device
+
+API -> NEES : Fetch device execution
+
+NEES --> API : Execution details
+
+API -> API : Validate retry eligibility
+
+alt Retry allowed
+
+    API -> NEES : Update retryCount and status
+
+    API -> Orchestrator : Trigger device backup retry
+
+    Orchestrator -> ODL : Invoke backup-system RPC
+
+    ODL --> Orchestrator : Invocation result
+
+    note over Orchestrator,NEES
+    Retry execution follows the same
+    Mediator / SFTP Server connectivity,
+    notification, EATL and status update
+    flow as the initial backup job execution.
+    end note
+
+else Retry not allowed
+
+    API -->] : Retry rejected
+
+end
+
+== 13. Abort Backup Job ==
+
+-> API : POST /v1/abort-backup-job
+
+API -> JobES : Fetch backup job
+
+JobES --> API : Job details
+
+API -> JobES : Mark job ABORTED
+
+API -> Orchestrator : Abort pending device executions
+
+Orchestrator -> NEES : Mark pending executions ABORTED
+
+note over Orchestrator,ODL
+Abort handling must distinguish
+pending executions from backup
+operations already running on devices.
+end note
+
+== 14. Application Restart Recovery ==
+
+... Application restart ...
+
+API -> ES : Fetch ACTIVE schedules
+
+ES --> API : Active schedule list
+
+loop For each active schedule
+
+    API -> Builder : Rebuild recurrence rule
+
+    Builder --> API : Internal schedule rule
+
+    API -> Scheduler : Re-register schedule
+
+    Scheduler --> API : Schedule registered
+
+end
+
+== 15. Backend Job Query APIs ==
+
+-> API : /v1/list-backup-jobs-in-gui
+
+API -> JobES : Search backup jobs
+
+JobES --> API : Backup job list
+
+API -->] : Job list response
+
+-> API : /v1/list-devices-of-backup-job-in-gui
+
+API -> NEES : Fetch device executions
+
+NEES --> API : Device execution details
+
+API -->] : Device execution response
+
+@enduml

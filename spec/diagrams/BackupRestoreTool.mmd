@@ -194,30 +194,6 @@ classDiagram
     classDef execution fill:#FFF0BD,stroke:#C49A32,stroke-width:1.5px,color:#493600
     classDef metadata fill:#E8DDF5,stroke:#8661A8,stroke-width:1.5px,color:#37234A
     classDef device fill:#E8E8E8,stroke:#777777,stroke-width:1.5px,color:#222222
-    class BackupAndRestoreTool root
-    class ControlConstruct core
-    class ProfileCollection core
-    class LogicalTerminationPoint core
-    class LayerProtocol core
-    class ForwardingDomain core
-    class ForwardingConstruct core
-    class FcPort core
-    class SftpServerConfiguration configuration
-    class BackupScheduleBase configuration
-    class BackupScheduleOnce configuration
-    class BackupScheduleDaily configuration
-    class BackupScheduleWeekly configuration
-    class BackupScheduleMonthly configuration
-    class BackupScheduleESBase configuration
-    class BackupScheduleES configuration
-    class BackupScheduleResponseBase configuration
-    class BackupScheduleResponse configuration
-    class DeviceApplicability configuration
-    class BackupJob execution
-    class DeviceBackupMetadata metadata
-    class BackupHistoryMetadata metadata
-    class RestoreJobMetadata metadata
-    class ManagedDevice device
 
     %% Explicit enums from OpenAPI schemas and inline API properties
     class ScheduleFrequency {
@@ -298,11 +274,3 @@ classDiagram
     RestoreJobMetadata ..> RestoreStep : current-restore-step
 
     classDef Enumeration fill:#FFFFFF,stroke:#333333,stroke-width:1.5px,color:#222222
-    class ScheduleFrequency Enumeration
-    class ScheduleStatus Enumeration
-    class BackupJobStatus Enumeration
-    class DayOfWeek Enumeration
-    class DeviceBackupStatus Enumeration
-    class DeviceConnectionStatus Enumeration
-    class DeviceRestoreStatus Enumeration
-    class RestoreStep Enumeration

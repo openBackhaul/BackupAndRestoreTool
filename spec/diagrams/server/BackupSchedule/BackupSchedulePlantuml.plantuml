@@ -21,10 +21,13 @@ participant "Job Orchestrator" as Orchestrator
 database "Elasticsearch\nbackup-jobs" as JobES
 database "Elasticsearch\nne-executions" as NEES
 
+participant "SFTP Server" as DestSFTP
+participant "Mediator" as Mediator
 participant "MWDI" as MWDI
 participant "ODL Controller" as ODL
-participant "Notifications (Cache)" as Notifications
+participant "Notifications\n(Cache)" as Notifications
 queue "Kafka" as Kafka
+participant "EATL" as EATL
 
 == 1. Schedule Request Processing ==
 
@@ -175,6 +178,71 @@ alt Schedule is ACTIVE
 
     JobES --> Orchestrator : Job created
 
+    == 8.5 Vendor & Mediator Server Resolution ==
+
+    loop For each vendor group in eligible devices
+
+        Orchestrator -> Orchestrator : Resolve vendor destination server
+
+        note right of Orchestrator
+        SIAE or Ericsson:
+        - Uses the vendor Mediator server
+          (profile: <vendor>MediatorDestinationUrl,
+          <vendor>MediatorUserName,
+          <vendor>MediatorPassword,
+          <vendor>MediatorSshKey)
+
+        Huawei:
+        - Uses the SFTP Server
+          configured on the schedule
+        end note
+
+        alt Vendor server/mediator resolution failed
+
+            Orchestrator -> NEES : Record pre-execution failure for vendor devices
+
+            Orchestrator -> EATL : Report vendor-level backup failure
+
+            note right of EATL
+            POST backup-failure-transaction
+            {
+              scheduleId, jobId, vendor,
+              failureStage: "VENDOR"
+            }
+            end note
+
+        else Resolution succeeded
+
+            alt SIAE or Ericsson
+
+                Orchestrator -> Mediator : Connect (SFTP)
+
+                Mediator --> Orchestrator : Connection status
+
+            else Huawei
+
+                Orchestrator -> DestSFTP : Connect (SFTP)
+
+                DestSFTP --> Orchestrator : Connection status
+
+            end
+
+            alt Connection failed
+
+                Orchestrator -> NEES : Record pre-execution failure for vendor devices
+
+                Orchestrator -> EATL : Report vendor-level backup failure
+
+            else Connection successful
+
+                Orchestrator -> Orchestrator : Continue with device processing for vendor
+
+            end
+
+        end
+
+    end
+
     == 9. Device Execution Initialization ==
 
     Orchestrator -> NEES : Create device execution entries
@@ -201,72 +269,136 @@ alt Schedule is ACTIVE
 
         Orchestrator -> NEES : Mark device execution RUNNING
 
-        == 10.1 Device Backup Invocation ==
+        == 10.1 Destination Directory Preparation ==
 
-        Orchestrator -> ODL : Invoke backup-system RPC
+        alt SIAE or Ericsson
 
-        note right of ODL
-        POST /rests/operations/
-        network-topology:network-topology/
-        topology=topology-netconf/
-        node={nodename}/yang-ext:mount/
-        backup-and-restore-1-0:backup-system
+            Orchestrator -> Mediator : Ensure destination directory exists
 
-        Request:
-        {
-          "destination-uri": "sftp://path",
-          "filename": "filename",
-          "username-at-file-server": "username",
-          "password-at-file-server": "password",
-          "ssh-key": "",
-          "force-upload": true
-        }
-        end note
+            Mediator --> Orchestrator : Directory status
 
-        alt RPC accepted
+        else Huawei
 
-            ODL --> Orchestrator : Backup request accepted
+            Orchestrator -> DestSFTP : Ensure destination directory exists
 
-            == 10.2 Backup Notification Processing ==
+            DestSFTP --> Orchestrator : Directory status
 
-            note over ODL,Kafka
-            Device backup progress and completion
-            are reported through notifications.
+        end
+
+        alt Directory creation failed
+
+            Orchestrator -> NEES : Update device status FAILED
+
+            Orchestrator -> EATL : Report device-level backup failure
+
+            note right of EATL
+            Failure transaction record:
+            {
+              scheduleId, jobId, vendor, model,
+              mountName, failureStage: "DEVICE"
+            }
             end note
 
-            ODL -> Kafka : Publish backup status notification
+        else Directory ready
 
-            Kafka -> Notifications : Deliver attribute-value-change notification
+            == 10.2 Device Backup Invocation ==
 
-            Notifications -> Notifications : Parse notification
+            Orchestrator -> ODL : Invoke backup-system RPC
 
-            Notifications -> Notifications : Identify device and backup status
+            note right of ODL
+            POST /rests/operations/
+            network-topology:network-topology/
+            topology=topology-netconf/
+            node={nodename}/yang-ext:mount/
+            backup-and-restore-1-0:backup-system
 
-            alt Backup completed
+            Request:
+            {
+              "destination-uri": "sftp://path",
+              "filename": "filename",
+              "username-at-file-server": "username",
+              "password-at-file-server": "password",
+              "ssh-key": "",
+              "force-upload": true
+            }
+            end note
 
-                Notifications -> Orchestrator : Backup SUCCESS
+            alt RPC accepted
 
-                Orchestrator -> NEES : Update device status SUCCEEDED
+                ODL --> Orchestrator : Backup request accepted
 
-            else Backup failed
+                == 10.3 Backup Notification Processing ==
 
-                Notifications -> Orchestrator : Backup FAILED
+                note over ODL,Kafka
+                Device backup progress and completion
+                are reported through notifications.
+                end note
+
+                ODL -> Kafka : Publish backup status notification
+
+                Kafka -> Notifications : Deliver attribute-value-change notification
+
+                Notifications -> Notifications : Parse notification
+
+                Notifications -> Notifications : Identify device and backup status
+
+                alt Backup completed
+
+                    Notifications -> Orchestrator : Backup SUCCESS
+
+                    alt Transfer failed
+
+                        Orchestrator -> NEES : Update device status FAILED
+
+                        Orchestrator -> EATL : Report device-level backup failure
+
+                    else Transfer succeeded
+
+                        Orchestrator -> DestSFTP : Verify backup file at destination (SFTP list)
+
+                        alt Verification failed
+
+                            DestSFTP --> Orchestrator : File missing
+
+                            Orchestrator -> NEES : Update device status FAILED
+
+                            Orchestrator -> EATL : Report device-level backup failure
+
+                        else Verified
+
+                            DestSFTP --> Orchestrator : Backup file name resolved
+
+                            Orchestrator -> NEES : Update device status SUCCEEDED
+
+                        end
+
+                    end
+
+                else Backup failed
+
+                    Notifications -> Orchestrator : Backup FAILED
+
+                    Orchestrator -> NEES : Update device status FAILED
+
+                    Orchestrator -> EATL : Report device-level backup failure
+
+                else Backup ongoing
+
+                    Notifications -> Orchestrator : Backup IN_PROGRESS
+
+                    Orchestrator -> NEES : Update execution progress
+
+                end
+
+            else RPC failed
+
+                ODL --> Orchestrator : Backup invocation error
 
                 Orchestrator -> NEES : Update device status FAILED
 
-            else Backup ongoing
-
-                Notifications -> Orchestrator : Backup IN_PROGRESS
-
-                Orchestrator -> NEES : Update execution progress
+                Orchestrator -> EATL : Report device-level backup failure
 
             end
-
-        else RPC failed
-
-            ODL --> Orchestrator : Backup invocation error
-
-            Orchestrator -> NEES : Update device status FAILED
 
         end
 
@@ -333,7 +465,9 @@ alt Retry allowed
 
     note over Orchestrator,NEES
     Retry execution follows the same
-    notification and status update flow.
+    Mediator / SFTP Server connectivity,
+    notification, EATL and status update
+    flow as the initial backup job execution.
     end note
 
 else Retry not allowed

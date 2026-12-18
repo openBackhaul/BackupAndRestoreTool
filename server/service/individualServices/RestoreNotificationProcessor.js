@@ -13,20 +13,12 @@ const crypto = require('crypto');
 const { DateTime } = require('luxon');
 
 exports.processNotificationEriccson = async function (restoreJob, notification) {
+  const { mountName, restoreJobId, model } = restoreJob || {};
   try {
-    let mountName = restoreJob.mountName;
-    let restoreJobId = restoreJob.restoreJobId;
-    let model = restoreJob.model;
     let currentRestoreStep = restoreJob.currentRestoreStep || undefined;
     let newValue = notification[Object.keys(notification)[0]]["new-value"];
     if (newValue.includes("RESTORE_STATUS_TYPE_FAILED") || newValue.includes("RESTORE_STATUS_TYPE_ABORTING")) {
-      exports.processFailureRestore(restoreJobId, `notification received: ${newValue}`);
-      let log = {
-        message: "Received Restore Status Failed Notification!",
-        timestamp: new Date().toISOString()
-      };
-      await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-      await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+      await failRestoreAndReport(restoreJobId, `notification received: ${newValue}`, "Received Restore Status Failed Notification!");
       return;
     }
     if (model.toLowerCase() == 'ml6600' || model.toLowerCase() == 'mltn') {
@@ -81,31 +73,20 @@ exports.processNotificationEriccson = async function (restoreJob, notification) 
       }
     }
   } catch (error) {
-    let log = {
-      message: "Restore Failed!",
-      timestamp: new Date().toISOString(),
-      errorMessage: error.message
-    };
-    await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-    await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+    if (restoreJobId) {
+      await failRestoreAndReport(restoreJobId, error.message, "Restore Failed!");
+    }
     console.log(error);
   }
 }
 
 exports.processNotificationSiae = async function (restoreJob, notification) {
+  const { mountName, restoreJobId } = restoreJob || {};
   try {
-    let mountName = restoreJob.mountName;
-    let restoreJobId = restoreJob.restoreJobId;
     let currentRestoreStep = restoreJob.currentRestoreStep || undefined;
     let newValue = notification[Object.keys(notification)[0]]["new-value"];
     if (newValue.includes("RESTORE_STATUS_TYPE_FAILED") || newValue.includes("RESTORE_STATUS_TYPE_ABORTING")) {
-      exports.processFailureRestore(restoreJobId, `notification received: ${newValue}`);
-      let log = {
-        message: "Received RESTORE_STATUS_TYPE_FAILED Notification!",
-        timestamp: new Date().toISOString()
-      };
-      await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-      await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+      await failRestoreAndReport(restoreJobId, `notification received: ${newValue}`, "Received RESTORE_STATUS_TYPE_FAILED Notification!");
       return;
     }
     if (currentRestoreStep == "PERFORM_RESTORE" && newValue.includes("RESTORE_STATUS_TYPE_DOWNLOADING")) {
@@ -155,13 +136,9 @@ exports.processNotificationSiae = async function (restoreJob, notification) {
       return;
     }
   } catch (error) {
-    let log = {
-      message: "Restore Failed with error",
-      timestamp: new Date().toISOString(),
-      errorMessage: error.message
-    };
-    await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-    await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+    if (restoreJobId) {
+      await failRestoreAndReport(restoreJobId, error.message, "Restore Failed with error");
+    }
     console.log(error);
   }
 }
@@ -172,13 +149,7 @@ exports.processNotificationHuawei = async function (restoreJob, notification) {
     let currentRestoreStep = restoreJob.currentRestoreStep || undefined;
     let newValue = notification[Object.keys(notification)[0]]["new-value"];
     if (newValue.includes("RESTORE_STATUS_TYPE_FAILED") || newValue.includes("RESTORE_STATUS_TYPE_ABORTING")) {
-      exports.processFailureRestore(restoreJobId, `notification received: ${newValue}`);
-      let log = {
-        message: "Received RESTORE_STATUS_TYPE_FAILED Notification!",
-        timestamp: new Date().toISOString()
-      };
-      await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-      await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+      await failRestoreAndReport(restoreJobId, `notification received: ${newValue}`, "Received RESTORE_STATUS_TYPE_FAILED Notification!");
       return;
     }
     if (currentRestoreStep == "PERFORM_RESTORE" && newValue.includes("RESTORE_STATUS_TYPE_DOWNLOADING")) {
@@ -222,20 +193,34 @@ exports.processNotificationHuawei = async function (restoreJob, notification) {
     // }
     return;
   } catch (error) {
-    let log = {
-      message: "Restore Failed with error",
-      timestamp: new Date().toISOString(),
-      errorMessage: error.message
-    };
-    await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-    await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+    if (restoreJobId) {
+      await failRestoreAndReport(restoreJobId, error.message, "Restore Failed with error");
+    }
     console.log(error);
   }
+}
+
+async function failRestoreAndReport(restoreJobId, errorMessage, logMessage) {
+  await exports.processFailureRestore(restoreJobId, errorMessage);
+  let log = {
+    message: logMessage || errorMessage,
+    timestamp: new Date().toISOString(),
+    errorMessage
+  };
+  await transactionMetadata.updateRestoreTransaction(restoreJobId, {
+    body: { errorMessage },
+    log: log
+  });
+  await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
 }
 
 exports.processFailureRestore = async function (restoreJobId, errorMessage) {
   try {
     let restoreJob = await restoreMetadataList.getRestoreMetadataOfJobId(restoreJobId);
+    if (!restoreJob) {
+      console.warn(`Restore metadata not found for restoreJobId ${restoreJobId}`);
+      return;
+    }
     restoreJob.deviceRestoreStatus = "FAILED";
     restoreJob.endTime = DateTime.now().toUTC().toISO();
     restoreJob.errorMessage = errorMessage;
@@ -347,10 +332,12 @@ async function applyRestore(mountName, restoreJobId) {
       transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
       return true;
     } else {
-      await exports.processFailureRestore(restoreJobId, `Apply restore Failed with error: ${response?.data?.errors?.error?.[0]?.["error-message"]}`)
+      const errorMessage = `Apply restore Failed with error: ${response?.data?.errors?.error?.[0]?.["error-message"] || "Unknown error"}`;
+      await failRestoreAndReport(restoreJobId, errorMessage, `Apply Restore Failed with response code ${response?.status}!`);
     }
   } catch (error) {
     console.log(error);
+    await failRestoreAndReport(restoreJobId, `Apply restore Failed with error: ${error.message}`, "Apply Restore Failed with error!");
   }
   return false;
 }
@@ -370,7 +357,7 @@ async function checkRestoreStatus(mountName, restoreJobId) {
       let customerJourney = "Restore Device: Confirm Restore";
       const apiKey = await backupService.fetchODLAPIKey();
       if (!apiKey) {
-        await exports.processFailureRestore(restoreJobId, "RESTORE_STATUS: ODL API key fetch failed");
+        await failRestoreAndReport(restoreJobId, "RESTORE_STATUS: ODL API key fetch failed", "Restore Status check failed: ODL API key fetch failed");
         return;
       }
       const headers = {
@@ -392,7 +379,7 @@ async function checkRestoreStatus(mountName, restoreJobId) {
         let readinessStatus = status?.["ready-for-starting-new-operation"];
         // FAILED status
         if (restoreOperationStatus?.includes("RESTORE_STATUS_TYPE_FAILED")) {
-          await exports.processFailureRestore(restoreJobId, `Restore failed with status: ${restoreOperationStatus}`);
+          await failRestoreAndReport(restoreJobId, `Restore failed with status: ${restoreOperationStatus}`, `Restore Status check reported failure: ${restoreOperationStatus}`);
           return;
         } else {
           let restoreJob = await restoreMetadataList.getRestoreMetadataOfJobId(restoreJobId);
@@ -424,14 +411,11 @@ async function checkRestoreStatus(mountName, restoreJobId) {
       console.error(`Restore check attempt ${attempt} failed:`, error.message);
       if (attempt >= MAX_RETRIES) {
         //retry attempt
-        await exports.processFailureRestore(restoreJobId, `Confirm restore failed after ${MAX_RETRIES} retries. Last error: ${error.message}`);
-        let log = {
-          message: `Status Confirmation Failed after ${MAX_RETRIES}`,
-          timestamp: new Date().toISOString(),
-          errorMessage: error.message
-        };
-        transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-        transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+        await failRestoreAndReport(
+          restoreJobId,
+          `Confirm restore failed after ${MAX_RETRIES} retries. Last error: ${error.message}`,
+          `Status Confirmation Failed after ${MAX_RETRIES}`
+        );
         return;
       }
     }
@@ -461,17 +445,13 @@ async function confirmHuaweiRestore(mountName, restoreJobId) {
       await restoreMetadataList.updateCurrentRestoreStep(restoreJobId, "REBOOT_DEVICE");
       return true;
     } else {
-      let log = {
-        message: `Confirm Restore Failed with response code ${response.status}!`,
-        timestamp: new Date().toISOString()
-      };
-      await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-      await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
-      await exports.processFailureRestore(restoreJobId, `Apply restore Failed with error: ${response?.data?.errors?.error?.[0]?.["error-message"]}`);
+      const errorMessage = `Apply restore Failed with error: ${response?.data?.errors?.error?.[0]?.["error-message"] || "Unknown error"}`;
+      await failRestoreAndReport(restoreJobId, errorMessage, `Confirm Restore Failed with response code ${response?.status}!`);
       return false;
     }
   } catch (error) {
     console.log(error);
+    await failRestoreAndReport(restoreJobId, `Confirm restore Failed with error: ${error.message}`, "Confirm Restore Failed with error!");
     return false;
   }
 }

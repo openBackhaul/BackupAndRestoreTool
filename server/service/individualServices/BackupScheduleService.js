@@ -288,6 +288,10 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
   }
 };
 
+function normalizeDeviceIdentifier(value){
+  return typeof value === "string" ? value.trim().toLowerCase() : ""
+}
+
 async function getFilteredDevices(scheduleBody, rerunNes, headers, jobId, jobBody) {
   if (rerunNes.length > 0) return rerunNes;
 
@@ -365,13 +369,19 @@ async function getFilteredDevices(scheduleBody, rerunNes, headers, jobId, jobBod
     return handleFailedJob(jobId, jobBody, "No device metadata found or malformed");
   }
 
-  let filtered = metadata.data["device-status-metadata"].filter(device =>
-    scheduleBody.devicesApplicable?.some(selection =>
-      selection.vendor?.toLowerCase() === (device.vendor || "").toLowerCase() &&
-      selection.model?.some(m => m.toLowerCase().includes((device["device-type"] || "").toLowerCase()))
-    )
-  );
-
+  const selections = scheduleBody.devicesApplicable;
+  const normalizeSelections = selections.some(selection => ({
+    vendor: normalizeDeviceIdentifier(selection.vendor),
+    models: new Set(selection.model.map(normalizeDeviceIdentifier))
+  }));
+  
+  let filtered = metadata.data["device-status-metadata"].filter(device => {
+    const deviceVendor = normalizeDeviceIdentifier(device?.vendor);
+    const deviceModel = normalizeDeviceIdentifier(device?.["device-type"]);
+    if(!deviceVendor || !deviceModel){return false;}
+    return normalizeSelections.some(selection => selection.vendor === deviceVendor && selection.model.has(deviceModel))
+  });
+ 
   jobBody.status = 'IN_PROGRESS';
   jobBody.startTime = DateTime.now().toUTC().toISO();
   jobBody.jobUpdatedTime = DateTime.now().toUTC().toISO();

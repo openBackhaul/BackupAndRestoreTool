@@ -336,17 +336,29 @@ exports.listBackupJobsInGui = function (filters) {
     try {
       let response = {}
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB);
-      let result = await utility.ReadRecords(client, indexAlias, filters, { useKeyword: true })
+      let result = await utility.ReadRecords(client, indexAlias, filters, 
+        { 
+          useKeyword: true,
+          sort: [
+            {
+              jobCreatedTime: {
+                order: "desc",
+                missing: "_last"
+              }
+            },
+            {
+              jobId: {
+                order: "desc"
+              }
+            }
+          ] 
+        }
+      );
       if (!filters.export || filters.export !== true) {
         response.page = filters.page;
         response.size = filters.size;
       }
-      response.jobs = result.resultArray.sort((a, b) => {
-        if (!a.jobCreatedTime && !b.jobCreatedTime) return 0;
-        if (!a.jobCreatedTime) return 1;
-        if (!b.jobCreatedTime) return -1;
-        return new Date(b.jobCreatedTime) - new Date(a.jobCreatedTime);
-      });
+      response.jobs = result.resultArray;
       response.totalRecords = result.totalRecords;
       response = await utility.modifyJsonObjectKeysToKebabCase(response);
       return resolve(response);
@@ -630,17 +642,15 @@ exports.listDevicesOfBackupJobInGui = function (filters) {
     try {
       let response = {};
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
-      let result = await utility.ReadRecords(client, indexAlias, filters, { useKeyword: true });
+      let result = await utility.ReadRecords(client, indexAlias, filters, {
+        useKeyword: true,
+        sort: [{ startTime: { order: "desc", missing: "_last" } }]
+      });
       if (!filters.export || filters.export !== true) {
         response.page = filters.page;
         response.size = filters.size;
       }
-      response.deviceBackupMetadata = result.resultArray.sort((a, b) => {
-        if (!a.startTime && !b.startTime) return 0;
-        if (!a.startTime) return 1;
-        if (!b.startTime) return -1;
-        return new Date(b.startTime) - new Date(a.startTime);
-      });
+      response.deviceBackupMetadata = result.resultArray;
       response.totalRecords = result.totalRecords;
       response = await utility.modifyJsonObjectKeysToKebabCase(response);
       return resolve(response);
@@ -719,6 +729,33 @@ exports.listFailureTransactionLogsInGui = function (headers, filter) {
       } else {
         throw new createHttpError(500, "Error fetching transaction records ");
       }
+      const getTransactionTimestamp = log => {
+        for(const field of ["end-time","start-time"]){
+          const value = log[field];
+          if(!value) continue;
+
+          const timestamp = Date.parse(value);
+
+          if(Number.isFinite(timestamp)) {
+            return timestamp;
+          }
+        }
+        return null;
+      };
+
+      responseBody.sort((a, b)=>{
+        const timeA = getTransactionTimestamp(a);
+        const timeB = getTransactionTimestamp(b);
+        if(timeA === null && timeB !== null) return 1;
+        if(timeA !== null && timeB === null) return -1;
+        
+        if(timeA !== null && timeB !== null && timeA !== timeB){
+          return timeB - timeA;
+        }
+
+        return 0;
+      });
+
       resolve({ "failure-transaction-logs": responseBody });
     } catch (error) {
       console.log(error);
@@ -864,17 +901,29 @@ exports.listRestoresJobInGui = function (filters) {
     try {
       let response = {}
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.RESTORE);
-      let result = await utility.ReadRecords(client, indexAlias, filters, { useKeyword: true }, true)
+      let result = await utility.ReadRecords(client, indexAlias, filters, 
+        { 
+          useKeyword: true,
+          sort: [
+            {
+              startTime: {
+                order: "desc",
+                missing: "_last"
+              }
+            },
+            {
+              "restoreJobId.keyword": {
+                order: "desc"
+              }
+            }
+          ] 
+        }, true);
+      
       if (!filters.export || filters.export !== true) {
         response.page = filters.page;
         response.size = filters.size;
       }
-      response.deviceRestoreMetadata = result.resultArray.sort((a, b) => {
-        if (!a.startTime && !b.startTime) return 0;
-        if (!a.startTime) return 1;
-        if (!b.startTime) return -1;
-        return new Date(b.startTime) - new Date(a.startTime);
-      });
+      response.deviceRestoreMetadata = result.resultArray;
       response.totalRecords = result.totalRecords;
       response = await utility.modifyJsonObjectKeysToKebabCase(response);
       return resolve(response);

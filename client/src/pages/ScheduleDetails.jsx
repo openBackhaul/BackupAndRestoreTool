@@ -32,6 +32,7 @@ export default function ScheduleDetails() {
     { value: "", label: "All" },
     { value: "PENDING", label: "PENDING" },
     { value: "IN_PROGRESS", label: "IN_PROGRESS" },
+    { value: "SKIPPED", label: "SKIPPED" },
     { value: "SUCCEEDED", label: "SUCCEEDED" },
     { value: "FAILED", label: "FAILED" },
     { value: "ABORTED", label: "ABORTED" },
@@ -417,13 +418,14 @@ export default function ScheduleDetails() {
                 <th>Total NEs</th>
                 <th>Succeeded</th>
                 <th>Failed</th>
+                <th>Skipped</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-4">
+                  <td colSpan="8" className="text-center py-4">
                     <div className="spinner-border spinner-border-sm text-primary me-2" role="status" aria-hidden="true"></div>
                     Loading jobs...
                   </td>
@@ -483,6 +485,7 @@ export default function ScheduleDetails() {
                     <td>{job["total-devices"] || 0}</td>
                     <td>{job["succeeded-devices"] || 0}</td>
                     <td>{job["failed-devices"] || 0}</td>
+                    <td>{job["skipped-device-count"] || 0}</td>
                     <td style={{ height: "50px", verticalAlign: "middle" }}>
                       {(job.status === "IN_PROGRESS" ||
                         job.status === "ONGOING") && (
@@ -499,7 +502,7 @@ export default function ScheduleDetails() {
                 );
               }) : (
                 <tr>
-                  <td colSpan="7" className="text-center text-muted">
+                  <td colSpan="8" className="text-center text-muted">
                     {jobStatusFilter
                       ? `No jobs of status ${jobStatusFilter} found for this schedule.`
                       : "No jobs generated for this schedule."}

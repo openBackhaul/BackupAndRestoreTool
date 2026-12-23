@@ -306,12 +306,16 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
         stage: "JOB"
       }
     });
-    let isRecovery = false;
-    await exports.processDevicesByVendor(filteredArray, serverDetails, scheduleBody, jobId, headers);
-    if (rerunNes.length > 0) {
-      isRecovery = true;
-    }
+    const isRecovery = rerunNes.length > 0;
+    // Register the status watcher before dispatching devices to every vendor.
+    // processDevicesByVendor dispatches vendors sequentially, and each vendor's
+    // initial batch involves several blocking round trips (ES writes, SFTP
+    // mkdir), so awaiting it first would delay registration of the watcher
+    // that aggregates/persists device counts until the whole multi-vendor
+    // dispatch loop had finished, leaving counts stale while devices from
+    // earlier vendors are already executing or completing.
     await exports.ensureJobStatusWatcher(jobId, jobStatus, isRecovery);
+    await exports.processDevicesByVendor(filteredArray, serverDetails, scheduleBody, jobId, headers);
   } catch (error) {
     console.error("Unexpected error in createJobNesExecution:", error);
     await transactionMetadata.updateBackupJob(jobId, {
@@ -662,32 +666,32 @@ exports.getFileNameExtension = async function (vendor) {
   }
 };
 
-exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause) {
+exports.recordPreExecutionFailure = async function (jobId, vendor, devices, cause) {
   const job = await exports.getJobDoc(jobId);
-  if(!job){
+  if (!job) {
     throw new Error(`Backup job not found: ${jobId}`);
   }
 
-  if(job.status === "ABORTED"){
+  if (job.status === "ABORTED") {
     return;
   }
 
-  const {client, indexAlias} = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
+  const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
   const timestamp = DateTime.now().toUTC().toISO();
   const reason = `Mediator connection failed for ${vendor}:` + (cause?.message || "Unknown connection error");
-  
+
   // Validate all identifiers before writing any records.
   const devicesByName = new Map();
-  for(const device of devices){
+  for (const device of devices) {
     const mountName = device?.["mount-name"];
-    if(typeof mountName !== "string" || !mountName.trim()){
+    if (typeof mountName !== "string" || !mountName.trim()) {
       throw new Error(`Cannot record backup failure: missing mount-name for ${vendor}`);
     }
 
     devicesByName.set(mountName, device);
   }
 
-  for(const [mountName, device] of devicesByName){
+  for (const [mountName, device] of devicesByName) {
     const failure = {
       deviceBackupStatus: "FAILED",
       retryEligible: true,
@@ -700,8 +704,8 @@ exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause
       id: `${jobId}-${mountName}`,
       retry_on_conflict: 3,
       refresh: "wait_for",
-      body:{
-        script:{
+      body: {
+        script: {
           lang: "painless",
           source: `
             if (
@@ -713,7 +717,7 @@ exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause
               ctx.op = 'noop'
             }
           `,
-          params: {failure}
+          params: { failure }
         },
 
         // Create a failure record when connection failed
@@ -1040,7 +1044,7 @@ async function executeDeviceBackup(jobId, neId, taskId, device, vendor, odlReque
       headers,
       neId
     );
-    
+
     if (odlResponse?.data && !odlResponse.data.errors) {
       console.log(`Backup triggered for ${neId}, waiting for notifications...`);
       if (!isRetry) {
@@ -1129,18 +1133,18 @@ async function handleBackupFailure(taskId, odlResponse, connectionStatus) {
   const errorDetails = errors?.error;
   const firstError = Array.isArray(errorDetails) ? errorDetails[0] : errorDetails;
   const odlMessage = firstError?.["error-message"]
-  
+
   let errorMessage = "";
-  
-  if(odlMessage){
+
+  if (odlMessage) {
     errorMessage = odlMessage;
-  }else if(Number.isInteger(status) && status > 0){
+  } else if (Number.isInteger(status) && status > 0) {
     errorMessage = `ODL backup trigger failed: HTTP ${status} ` + (odlResponse?.statusText ? `${odlResponse.statusText}` : "")
-  }else {
+  } else {
     errorMessage = "ODL backup trigger returned no usable HTTP response"
   }
 
-  if(odlMessage === "Mount point doesn't exist"){
+  if (odlMessage === "Mount point doesn't exist") {
     connectionStatus = "disconnected"
   }
 
@@ -1286,13 +1290,11 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
           const jobDoc = await exports.getJobDoc(jobId);
           const isAbortedJob = jobDoc?.status === "ABORTED";
 
-          const query = { term: { "jobId.keyword": `${jobId}` } };
-          const aggsBody = {
-            terms: { field: "deviceBackupStatus.keyword", size: 20 },
-            aggs: { max_date: { max: { field: "endTime" } } }
-          };
-
-          const { allStatuses } = await exports.aggJobNes(query, aggsBody);
+          // Single aggregation query replaces the former separate
+          // aggJobNes() + listAllExecutedNesOrIds({ jobId }) calls:
+          // status counts (with max endTime per status) and the list of
+          // ONGOING mounts are now returned by one ES request.
+          const { allStatuses, ongoingMounts } = await exports.getJobNesProgress(jobId);
           const statuses = (allStatuses || []).map(x => x.key);
 
           const succ =
@@ -1330,9 +1332,6 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
             progressScript
           );
 
-          const ongoingMounts =
-            (await exports.listAllExecutedNesOrIds({ jobId })) || [];
-
           for (const mount of ongoingMounts) {
             if (!mount.startTime) continue;
 
@@ -1362,7 +1361,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
 
                 const timestamp = DateTime.now().toUTC().toISO();
                 const reason = `Backup timeout verification failed : ${(error?.message || "no valid backup could be verified.")}`
-                
+
                 await exports.updateJobAndNes(
                   ES_UUID_SUFFIX.JOB_WITH_NES,
                   `${jobId}-${mount.mountName}`,
@@ -1373,7 +1372,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
                     errorMessage: reason
                   }
                 );
-                
+
                 // Status persistence alone does not create a transaction log.
                 await transactionMetadata.updateBackupDevice(jobId, mount.vendor, mount.mountName, {
                   log: {
@@ -1422,12 +1421,12 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
               jobId,
               { status: updateStatus, endTime: endTime },
             );
-              
+
             if (!upd?._source?.scheduleId) {
               throw new Error(`Job update did not return scheduledId for job ${jobId}`);
             }
 
-             
+
             const schedScript =
               `if (ctx._source.frequency == 'ONCE' && ctx._source.status != 'COMPLETED') {` +
               `ctx._source.status = 'COMPLETED';` +
@@ -1447,11 +1446,11 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
               null,
               schedScript
             );
-           if(!scheduleUpdate){
+            if (!scheduleUpdate) {
               throw new Error(`Schedule update failed for job ${jobId}`);
-           }
+            }
 
-           completed = true;
+            completed = true;
 
           }
 
@@ -1460,7 +1459,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
         }
 
         if (!completed) {
-          await utility.delay(2 * 60 * 1000);
+          await utility.delay(60 * 1000);
         }
       }
     }
@@ -1501,7 +1500,7 @@ exports.updateJobAndNes = async function (endPartOfUUID, docId, body, script = n
     }
     return { statusCode: updateResp.statusCode, _source: responseSource };
   } catch (error) {
-    console.error(`Failed to update backup document: ${docId}`,error.message);
+    console.error(`Failed to update backup document: ${docId}`, error.message);
     throw new Error({ statusCode: error.statusCode || 500, _source: null, error: error });
   }
 }
@@ -1712,6 +1711,64 @@ exports.aggJobNes = async function (query, agg, size = 0) {
   }
 }
 
+// Combines, in a single ES request against the JOB_WITH_NES index, what used
+// to be two separate queries: the per-status doc_count/max(endTime)
+// aggregation (previously done via aggJobNes) and the lookup of ONGOING
+// mounts for the job (previously done via listAllExecutedNesOrIds({ jobId })).
+// The ONGOING mounts are retrieved via a filter + top_hits sub-aggregation
+// instead of a plain query, since the status buckets already require the
+// full, unfiltered jobId query to be computed.
+exports.getJobNesProgress = async function (jobId) {
+  try {
+    const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
+    const searchReq = {
+      size: 0,
+      index: indexAlias,
+      body: {
+        query: { term: { "jobId.keyword": String(jobId) } },
+        aggs: {
+          agg_by_status: {
+            terms: { field: "deviceBackupStatus.keyword", size: 20 },
+            aggs: { max_date: { max: { field: "endTime" } } }
+          },
+          ongoing_mounts: {
+            filter: { term: { "deviceBackupStatus.keyword": "ONGOING" } },
+            aggs: {
+              docs: { top_hits: { size: 100 } }
+            }
+          }
+        }
+      }
+    };
+
+    const resp = await client.search(searchReq);
+    const aggregations = resp.body?.aggregations;
+    const buckets = aggregations?.agg_by_status?.buckets || [];
+
+    const allStatuses = buckets.map(({ key, doc_count }) => ({ key, doc_count }));
+    const maxDate = ((a) => (a.length ? new Date(Math.max(...a)) : null))(
+      buckets
+        .map((b) => b?.max_date)
+        .map((m) =>
+          Number.isFinite(m?.value)
+            ? m.value
+            : m?.value_as_string?.trim?.()
+              ? new Date(m.value_as_string).getTime()
+              : NaN
+        )
+        .filter(Number.isFinite)
+    );
+
+    const ongoingHits = aggregations?.ongoing_mounts?.docs?.hits?.hits || [];
+    const ongoingMounts = ongoingHits.map(item => item._source ? item._source : item._id);
+
+    return { allStatuses, maxDate, ongoingMounts };
+  } catch (error) {
+    console.log(error);
+    return { allStatuses: [], maxDate: null, ongoingMounts: [] };
+  }
+}
+
 // ---------- Helpers ----------
 exports.getScheduleDoc = async function (scheduleId) {
   const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.BACKUP);
@@ -1776,8 +1833,8 @@ exports.getServerDetailsForEricssonAndSIAE = async function (vendor) {
         "ssh-key": serverSshKey
       }
     }
-  } catch (err) { 
-    console.error(`Failed to read mediator configuation for ${vendor} : `, err.message); 
+  } catch (err) {
+    console.error(`Failed to read mediator configuation for ${vendor} : `, err.message);
     throw err;
   }
 }

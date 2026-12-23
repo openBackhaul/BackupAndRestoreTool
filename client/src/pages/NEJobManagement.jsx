@@ -178,6 +178,7 @@ export default function NEJobManagement() {
                   <option value="">All</option>
                   <option value="PENDING">PENDING</option>
                   <option value="PARTIAL">PARTIAL</option>
+                  <option value="SKIPPED">SKIPPED</option>
                   <option value="IN_PROGRESS">IN_PROGRESS</option>
                   <option value="SUCCEEDED">SUCCEEDED</option>
                   <option value="FAILED">FAILED</option>

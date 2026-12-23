@@ -370,7 +370,7 @@ async function getFilteredDevices(scheduleBody, rerunNes, headers, jobId, jobBod
   }
 
   const selections = scheduleBody.devicesApplicable;
-  const normalizeSelections = selections.some(selection => ({
+  const normalizeSelections = selections.map(selection => ({
     vendor: normalizeDeviceIdentifier(selection.vendor),
     models: new Set(selection.model.map(normalizeDeviceIdentifier))
   }));
@@ -379,7 +379,7 @@ async function getFilteredDevices(scheduleBody, rerunNes, headers, jobId, jobBod
     const deviceVendor = normalizeDeviceIdentifier(device?.vendor);
     const deviceModel = normalizeDeviceIdentifier(device?.["device-type"]);
     if(!deviceVendor || !deviceModel){return false;}
-    return normalizeSelections.some(selection => selection.vendor === deviceVendor && selection.model.has(deviceModel))
+    return normalizeSelections.some(selection => selection.vendor === deviceVendor && selection.models.has(deviceModel))
   });
  
   jobBody.status = 'IN_PROGRESS';

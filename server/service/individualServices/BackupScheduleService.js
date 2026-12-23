@@ -507,107 +507,112 @@ exports.processDevicesByVendor = async function (filteredArray, serverDetails, s
     (groups[device.vendor] = groups[device.vendor] || []).push(device);
     return groups;
   }, {});
-  let counter = 0;
-  let deviceLength = filteredArray.length;
-  for (const [vendor, devices] of Object.entries(groupedByVendor)) {
+
+  const vendors = Object.entries(groupedByVendor);
+
+  console.log(`Total vendors to process in parallel: ${vendors.length}`);
+  vendors.forEach(([vendor, devices]) => {
     console.log(`Vendor: ${vendor}, Devices count: ${devices.length}`);
-    counter++;
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Vendor processing Initiated`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
+  });
 
-    let vendorServerDetails;
+  const vendorPromises = vendors.map(async ([vendor, devices]) => {
     try {
-      vendorServerDetails = vendor.toLowerCase() === "huawei"
-        ? serverDetails
-        : await exports.getServerDetailsForEricssonAndSIAE(vendor);
-      vendorServerDetails["destinationServerName"] = serverDetails["server-name"];
-    } catch (err) {
+      console.log(`Starting parallel processing for vendor: ${vendor}`);
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Could not formulate server details`,
+          message: `Vendor processing Initiated`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      console.error(`Error fetching server details for vendor ${vendor}:`, err.message);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Server details forumlation success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
 
-    let fileNameExtension;
-    try {
-      fileNameExtension = await exports.getFileNameExtension(vendor);
-    } catch (err) {
-      console.error("Invalid fileNameExtension for vendor:", vendor, err.message);
+      let vendorServerDetails;
+      try {
+        vendorServerDetails = vendor.toLowerCase() === "huawei"
+          ? serverDetails
+          : await exports.getServerDetailsForEricssonAndSIAE(vendor);
+        vendorServerDetails["destinationServerName"] = serverDetails["server-name"];
+      } catch (err) {
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Could not formulate server details`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        console.error(`Error fetching server details for vendor ${vendor}:`, err.message);
+        throw err;
+      }
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Invalid fileNameExtension`,
+          message: `Server details forumlation success`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `fileNameExtension retrieval success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
 
-    let host, port, baseDir;
-    try {
-      ({ host, port, baseDir } = await exports.parseSftpUri(vendorServerDetails["destination-url"]));
-    } catch (err) {
-      console.error("Invalid destination URL for vendor:", vendor, err.message);
+      let fileNameExtension;
+      try {
+        fileNameExtension = await exports.getFileNameExtension(vendor);
+      } catch (err) {
+        console.error("Invalid fileNameExtension for vendor:", vendor, err.message);
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Invalid fileNameExtension`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        throw err;
+      }
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Invalid destination URL`,
+          message: `fileNameExtension retrieval success`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Destination URL formulation success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
+
+      let host, port, baseDir;
+      try {
+        ({ host, port, baseDir } = await exports.parseSftpUri(vendorServerDetails["destination-url"]));
+      } catch (err) {
+        console.error("Invalid destination URL for vendor:", vendor, err.message);
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Invalid destination URL`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        throw err;
       }
-    });
+      await transactionMetadata.updateBackupVendor(jobId, vendor, {
+        log: {
+          message: `Destination URL formulation success`,
+          timestamp: new Date().toISOString(),
+          stage: "VENDOR"
+        }
+      });
 
+      const sftpConfig = {
+        host,
+        port,
+        username: vendorServerDetails["username-at-file-server"],
+        password: vendorServerDetails["password-at-file-server"]
+      };
 
-    const sftpConfig = {
-      host,
-      port,
-      username: vendorServerDetails["username-at-file-server"],
-      password: vendorServerDetails["password-at-file-server"]
-    };
-
-    try {
       await exports.scheduleDeviceJobs(devices, vendor, jobId, baseDir, vendorServerDetails, scheduleBody, sftpConfig, headers, fileNameExtension);
+      console.log(`Completed parallel processing for vendor: ${vendor}`);
     } catch (err) {
       console.error(`Vendor processing failed for ${vendor}:`, err.message);
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
@@ -620,12 +625,16 @@ exports.processDevicesByVendor = async function (filteredArray, serverDetails, s
       });
       let transactionId = transactionMetadata.getKey(jobId, vendor);
       await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
+    }
+  });
 
-    }
-    if (counter == deviceLength) {
-      await transactionMetadata.removeBackupMetadata("JOB", jobId);
-    }
+  try {
+    await Promise.all(vendorPromises);
+    console.log(`All vendors processed successfully`);
+  } catch (err) {
+    console.error(`Error during parallel vendor processing:`, err.message);
+  } finally {
+    await transactionMetadata.removeBackupMetadata("JOB", jobId);
   }
 }
 
@@ -749,8 +758,11 @@ exports.scheduleDeviceJobs = async function (
   headers,
   fileNameExtension
 ) {
+  const startTime = Date.now();
+  const vendorLabel = `[${vendor.toUpperCase()}]`;
+
   let batchSize = await utility.getIntegerProfileInstanceValue("backupBatchExecutionCount");
-  if (vendor.toLowerCase() === "huawei" || scheduleBody.isRetry) {
+  if (scheduleBody.isRetry) {
     batchSize = 1;
   }
   const staggerMs = 2000;
@@ -758,9 +770,19 @@ exports.scheduleDeviceJobs = async function (
   let active = 0;
   let index = 0;
 
+  // ✅ Added: Vendor-specific startup logging
+  console.log(`${vendorLabel} Starting device scheduling, Retry is: ${scheduleBody.isRetry}`);
+  console.log(`${vendorLabel} - Total devices to process: ${devices.length}`);
+  console.log(`${vendorLabel} - Batch size: ${batchSize}`);
+  console.log(`${vendorLabel} - SFTP target: ${sftpConfig.host}:${sftpConfig.port}`);
+  console.log(`${vendorLabel} - Base directory: ${baseDir}`);
   const sftp = new Client();
+
+  // ✅ Added: SFTP connection logging
   try {
+    console.log(`${vendorLabel} Connecting to SFTP server...`);
     await sftp.connect(sftpConfig);
+    console.log(`${vendorLabel} ✓ SFTP connection successful`);
   } catch (connectionError) {
     try {
       await exports.recordPreExecutionFailure(
@@ -786,23 +808,37 @@ exports.scheduleDeviceJobs = async function (
 
     const job = await exports.getJobDoc(jobId);
     if (job.status === "ABORTED") {
+      console.log(`${vendorLabel} Job aborted, stopping device scheduling`);
       return;
     }
 
     if (index >= devices.length) {
+      console.log(`${vendorLabel} All devices in queue processed (index=${index}/${devices.length})`);
       if (active === 0) {
+        console.log(`${vendorLabel} No active devices, closing SFTP connection`);
         await sftp.end();
+        const endTime = Date.now();
+        const actualDuration = (endTime - startTime) / 1000;
+        console.log(`${vendorLabel} ✓ All devices processed. Duration: ${actualDuration} seconds`);
       }
       return;
     }
 
-    if (active >= batchSize) return;
+    if (active >= batchSize) {
+      console.log(`${vendorLabel} Batch full (active=${active}/${batchSize}), waiting for slot...`);
+      return;
+    }
 
     const i = index++;
     const device = devices[i];
     const neId = device["mount-name"];
     const taskId = `${jobId}-${neId}`;
-    if (!neId) return next();
+    if (!neId) {
+      console.warn(`${vendorLabel} Device ${i} has no mount-name, skipping`);
+      return next();
+    }
+
+    console.log(`${vendorLabel} [${i + 1}/${devices.length}] Scheduling device: ${neId}`);
 
     if (!scheduleBody.isRetry) {
       await exports.createJobWithNesEs(
@@ -947,6 +983,8 @@ exports.scheduleDeviceJobs = async function (
           odlRequestBody,
           serverDetails,
           headers,
+          baseDir,
+          sftp,
           scheduleBody.isRetry
         );
       } catch (err) {
@@ -968,8 +1006,14 @@ exports.scheduleDeviceJobs = async function (
     //next();
   }
 
-  for (let i = 0; i < Math.min(batchSize, devices.length); i++) {
-    await next();
+  try {
+    for (let i = 0; i < Math.min(batchSize, devices.length); i++) {
+      await next();
+    }
+    console.log(`${vendorLabel} ✓ All devices scheduled successfully`);
+  } finally {
+    console.log(`${vendorLabel} Disconnecting SFTP...`);
+    // Note: sftp.end() is called in next() when index >= devices.length
   }
 }
 
@@ -2020,5 +2064,4 @@ exports.validateScheduleDeduplication = async function ({
     }
 
   }
-
 }

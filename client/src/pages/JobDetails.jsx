@@ -343,8 +343,8 @@ export default function JobDetails() {
                 <strong>{JobDetails?.['succeeded-devices'] || 0}</strong>
               </div>
               <div className="col-md-2">
-                <small className="text-muted d-block">Failed</small>
-                <strong>{JobDetails?.['failed-devices'] || 0}</strong>
+                <small className="text-muted d-block">Skipped</small>
+                <strong>{JobDetails?.["skipped-device-count"] || 0}</strong>
               </div>
               <div classname="col-md-2">
                 <small className="text-muted d-block">Skipped Devices</small>
@@ -354,7 +354,11 @@ export default function JobDetails() {
                 <small className="text-muted d-block">Aborted</small>
                 <strong>{JobDetails?.['aborted-devices'] || 0}</strong>
               </div>
-              <div className="col-md-2">
+              <div className="col-md-1">
+                <small className="text-muted d-block">Failed</small>
+                <strong>{JobDetails?.['failed-devices'] || 0}</strong>
+              </div>
+              <div className="col-md-1">
                   <small className="text-muted d-block">Idle</small>
                   <strong>{JobDetails?.['idle-devices'] || 0}</strong>
               </div>

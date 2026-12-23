@@ -1,0 +1,291 @@
+classDiagram
+    direction TB
+   
+    class DeviceRestoreStatus {
+        <<Enumeration>>
+        IDLE
+        ONGOING
+        COMPLETED
+        FAILED
+    }
+    class RestoreRequest {
+        <<Inline API object>>
+        +String mount-name
+        +String vendor
+        +String model
+        +String backup-job-id
+    }
+    class RestoreJobPage {
+        <<HTTP 200>>
+        +Integer page
+        +Integer size
+        +Integer total-records
+        +Array device-restore-metadata
+    }
+    class RestoreHistoryRequest {
+        <<Inline API object>>
+        +String mount-name
+    }
+    class BackupHistoryMetadata {
+        <<Inline API object>>
+        +String mount-name
+        +String backup-job-id
+        +String device-backup-status
+        +String backup-server-name
+        +String vendor
+        +String model
+        +String firmware-version
+        +DateTime backup-time
+        +String backup-file-stored-path
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+        +String backup-file-name
+        +String backup-file-stored-server-name
+    }
+    class BackupAndRestoreTool {
+        <<Application view>>
+    }
+    class RestoreHistoryPage {
+        <<HTTP 200>>
+        +Array latest-restores-metadata-of-device
+    }
+    class SftpServerConfiguration {
+        <<Inline API object>>
+        +String server-id
+        +String server-name
+        +String destination-url
+        +String username-at-file-server
+        +String password-at-file-server
+        +String ssh-key
+        +Integer retention-period
+    }
+    class RestoreJobFilter {
+        <<Query parameters>>
+        +String restore-job-id
+        +String mount-name
+        +String vendor
+        +String model
+        +String requestor
+        +String device-restore-status
+        +Integer page
+        +Integer size
+        +Boolean export
+    }
+    class RestoreAccepted {
+        <<HTTP 202>>
+        +String mount-name
+        +String restore-job-id
+        +String current-restore-step
+        +String device-restore-status
+        +String device-connection-status
+    }
+    class RestoreTimeOut {
+        <<Integer profile>>
+        +Integer integer-value
+        +String unit
+        +Integer minimum
+        +Integer maximum
+        +String uuid
+        +String profile-name
+        +String integer-name
+        +String purpose
+    }
+    class LatestRestore {
+        <<Summary array item>>
+        +String restoreJobId
+        +DateTime restoreTime
+        +String restoreStatus
+        +DateTime restoreTriggeredTime
+        +String user
+    }
+    class DeviceRestoreSummary {
+        <<Summary projection>>
+        +String mountName
+        +String vendor
+        +String model
+        +String lastRestoreJobId
+        +DateTime lastRestoreTime
+        +String lastRestoreStatus
+        +Array latestBackups
+        +Array latestRestores
+        +String firmwareVersion
+        +String lastBackupJobId
+        +DateTime lastBackupTime
+        +String lastBackupStatus
+    }
+    class DeviceBackupStatus {
+        <<Enumeration>>
+        IDLE
+        ONGOING
+        COMPLETED
+        FAILED
+    }
+    class RestoreStep {
+        <<Enumeration>>
+        PERFORM_RESTORE
+        APPLY_RESTORE
+        CONFIRM_RESTORE
+        REBOOT_DEVICE
+        COMPLETED
+    }
+    class RequestHeaders {
+        <<Request headers>>
+        +String user
+        +String originator
+        +String x-correlator
+        +String trace-indicator
+        +String customer-journey
+    }
+    class RestoreJobDocument {
+        <<restore-nes-metadata>>
+        +String restoreJobId
+        +String mountName
+        +String vendor
+        +String model
+        +String deviceRestoreStatus
+        +String backupJobId
+        +String requestor
+        +DateTime startTime
+        +DateTime endTime
+        +String errorMessage
+        +String currentRestoreStep
+        +String deviceConnectionStatus
+    }
+    class RestoreHistoryMetadata {
+        <<Inline API object>>
+        +String restore-job-id
+        +String mount-name
+        +String device-restore-status
+        +String backup-job-id
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+        +String vendor
+        +String model
+        +String requestor
+        +String current-restore-step
+        +String device-connection-status
+    }
+    class ManagedDevice {
+        <<Inline API object>>
+        +String mount-name
+        +String vendor
+        +String model
+        +String firmware-version
+        +String device-connection-status
+        +DateTime last-backup-time
+        +DateTime last-restore-time
+        +String last-backup-status
+        +String last-restore-status
+    }
+    class RestoreJobMetadata {
+        <<Inline API object>>
+        +String restore-job-id
+        +String mount-name
+        +String backup-job-id
+        +String device-restore-status
+        +String current-restore-step
+        +String requestor
+        +String vendor
+        +String model
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+        +String device-connection-status
+    }
+    class DeviceConnectionStatus {
+        <<Enumeration>>
+        connected
+        disconnected
+    }
+    class BackupJob {
+        +String job-id
+        +String job-name
+        +String schedule-id
+        +String schedule-name
+        +String status
+        +Integer total-devices
+        +Integer succeeded-devices
+        +Integer failed-devices
+        +Integer aborted-devices
+        +DateTime start-time
+        +DateTime end-time
+        +DateTime job-created-time
+        +DateTime job-updated-time
+    }
+    class DeviceBackupMetadata {
+        <<Inline API object>>
+        +String mount-name
+        +String firmware-version
+        +String device-backup-status
+        +Boolean retry-eligible
+        +String device-connection-status
+        +DateTime start-time
+        +DateTime end-time
+        +String error-message
+        +String backup-file-stored-path
+        +String backup-file-name
+    }
+
+    BackupAndRestoreTool ..> SftpServerConfiguration : manages
+    BackupAndRestoreTool ..> BackupJob : manages
+    BackupAndRestoreTool ..> RestoreJobMetadata : manages
+    BackupJob ..> DeviceBackupMetadata : job devices
+    DeviceBackupMetadata ..> ManagedDevice : mount-name
+    BackupHistoryMetadata ..> ManagedDevice : mount-name
+    BackupHistoryMetadata ..> BackupJob : backup-job-id
+    RestoreJobMetadata ..> ManagedDevice : mount-name
+    RestoreJobMetadata ..> BackupJob : backup-job-id
+    DeviceBackupMetadata ..> DeviceBackupStatus : device-backup-status
+    DeviceBackupMetadata ..> DeviceConnectionStatus : device-connection-status
+    RestoreJobMetadata ..> DeviceRestoreStatus : device-restore-status
+    RestoreJobMetadata ..> RestoreStep : current-restore-step
+    RestoreRequest ..> RestoreAccepted : HTTP 202
+    RestoreRequest ..> RequestHeaders : user to requestor
+    RestoreRequest "1" --> "0..1" RestoreJobDocument : admitted as
+    RestoreJobFilter ..> RestoreJobPage : list jobs
+    RestoreJobPage "1" *-- "0..*" RestoreJobMetadata : device-restore-metadata
+    RestoreHistoryRequest ..> RestoreHistoryPage : by mount-name
+    RestoreHistoryPage "1" *-- "0..*" RestoreHistoryMetadata : latest-restores-metadata-of-device
+    RestoreJobDocument ..> RestoreJobMetadata : list projection
+    RestoreJobDocument ..> RestoreHistoryMetadata : history projection
+    RestoreAccepted ..> DeviceConnectionStatus : device-connection-status
+    RestoreAccepted ..> RestoreJobDocument : restore-job-id
+    RestoreJobDocument "0..*" --> "1" DeviceBackupMetadata : backupJobId and mountName
+    RestoreJobDocument "0..*" --> "1" ManagedDevice : mountName
+    DeviceRestoreSummary "1" *-- "0..*" LatestRestore : latestRestores
+    DeviceRestoreSummary "0..1" --> "1" ManagedDevice : mountName
+    DeviceRestoreSummary ..> RestoreJobDocument : lastRestoreJobId
+    RestoreTimeOut ..> RestoreJobDocument : elapsed since startTime
+    BackupHistoryMetadata ..> SftpServerConfiguration : backup-server-name
+    BackupAndRestoreTool ..> RestoreRequest : restore
+    BackupAndRestoreTool ..> RestoreJobFilter : list jobs
+    BackupAndRestoreTool ..> RestoreHistoryRequest : device history
+
+    %% White class compartments match the supplied PNG.
+    classDef reference fill:#FFFFFF,stroke:#3746FF,stroke-width:2px,color:#222222
+    cssClass "BackupAndRestoreTool" reference
+    cssClass "SftpServerConfiguration" reference
+    cssClass "BackupJob" reference
+    cssClass "DeviceBackupMetadata" reference
+    cssClass "BackupHistoryMetadata" reference
+    cssClass "RestoreJobMetadata" reference
+    cssClass "ManagedDevice" reference
+    cssClass "DeviceBackupStatus" reference
+    cssClass "DeviceConnectionStatus" reference
+    cssClass "DeviceRestoreStatus" reference
+    cssClass "RestoreStep" reference
+    cssClass "RestoreRequest" reference
+    cssClass "RestoreAccepted" reference
+    cssClass "RestoreJobPage" reference
+    cssClass "RestoreHistoryRequest" reference
+    cssClass "RestoreHistoryPage" reference
+    cssClass "RestoreHistoryMetadata" reference
+    cssClass "RequestHeaders" reference
+    cssClass "RestoreJobFilter" reference
+    cssClass "RestoreJobDocument" reference
+    cssClass "DeviceRestoreSummary" reference
+    cssClass "LatestRestore" reference
+    cssClass "RestoreTimeOut" reference
+    

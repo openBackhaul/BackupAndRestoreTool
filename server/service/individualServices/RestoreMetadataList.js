@@ -14,132 +14,86 @@ class RestoreMetadataList {
         return restoreJobId;
     }
 
-    //update existing record in cache, if not exists: get from ES for given restore-job-id: update and create
-    async updateRestoreRecord(metadata) {
-        let restoreJobId = metadata.restoreJobId;
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) Object.assign(restoreMetadata, metadata);
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                Object.assign(restoreMetadata, metadata);
+    async _findOrFetchRestoreMetadata(restoreJobId) {
+        let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
+        if (!restoreMetadata) {
+            const query = {
+                query: {
+                    term: { 'restoreJobId.keyword': restoreJobId }
+                }
+            };
+            restoreMetadata = await exports.getRestoreMetadataEs(query);
+            if (restoreMetadata) {
                 this.restoreMetadataList.push(restoreMetadata);
             }
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
         }
+        return restoreMetadata || undefined;
+    }
+
+    async _updateRestoreFields(restoreJobId, fields) {
+        const restoreMetadata = await this._findOrFetchRestoreMetadata(restoreJobId);
+        if (!restoreMetadata) {
+            console.warn(`Restore metadata not found for restoreJobId ${restoreJobId}`);
+            return;
+        }
+        Object.assign(restoreMetadata, fields);
+        await exports.createOrUpdateRestoreJobEs(restoreMetadata);
+    }
+
+    //update existing record in cache, if not exists: get from ES for given restore-job-id: update and create
+    async updateRestoreRecord(metadata) {
+        return this._updateRestoreFields(metadata.restoreJobId, metadata);
     }
 
     async updateCurrentRestoreStep(restoreJobId, value) {
-
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) restoreMetadata.currentRestoreStep = value;
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                restoreMetadata.currentRestoreStep = value;
-                this.restoreMetadataList.push(restoreMetadata);
-            }
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
-        }
+        return this._updateRestoreFields(restoreJobId, { currentRestoreStep: value });
     }
 
     async updateEndTime(restoreJobId, value) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) restoreMetadata.endTime = value;
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                restoreMetadata.endTime = value;
-                this.restoreMetadataList.push(restoreMetadata);
-            }
-
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
-        }
+        return this._updateRestoreFields(restoreJobId, { endTime: value });
     }
 
     async updateDeviceRestoreStatus(restoreJobId, value) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) restoreMetadata.deviceRestoreStatus = value;
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                restoreMetadata.deviceRestoreStatus = value;
-                this.restoreMetadataList.push(restoreMetadata);
-            }
-
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
-        }
+        return this._updateRestoreFields(restoreJobId, { deviceRestoreStatus: value });
     }
 
     async updateErrorMessage(restoreJobId, value) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) restoreMetadata.errorMessage = value;
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                restoreMetadata.errorMessage = value;
-                this.restoreMetadataList.push(restoreMetadata);
-            }
-
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
-        }
+        return this._updateRestoreFields(restoreJobId, { errorMessage: value });
     }
 
     async updateDeviceConnectionStatus(restoreJobId, value) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => d.restoreJobId == restoreJobId);
-            if (restoreMetadata) restoreMetadata.deviceConnectionStatus = value;
-            else {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                restoreMetadata.deviceConnectionStatus = value;
-                this.restoreMetadataList.push(restoreMetadata);
-            }
-            await exports.createOrUpdateRestoreJobEs(restoreMetadata);
-        }
+        return this._updateRestoreFields(restoreJobId, { deviceConnectionStatus: value });
     }
 
     async getActiveRestoreMetadataOfDevice(mountName) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.filter(d => (d.mountName == mountName && d.currentRestoreStep != "COMPLETED"));
-            if (!restoreMetadata) {
-                const query = {
-                    query: {
-                        bool: {
-                            filter: [{ term: { 'mountName.keyword': mountName } }, { term: { 'deviceRestoreStatus.keyword': 'ONGOING' } }]
-                        }
-                    }
-                };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                if (restoreMetadata) {
-                    if (Array.isArray(restoreMetadata) && restoreMetadata.length > 0) {
-                        this.restoreMetadataList.push(...restoreMetadata);
-                    } else if (typeof restoreMetadata === 'object') {
-                        this.restoreMetadataList.push(restoreMetadata);
+        let restoreMetadata = this.restoreMetadataList.filter(
+            d => (d.mountName == mountName && d.currentRestoreStep != "COMPLETED" && d.deviceRestoreStatus != "FAILED")
+        );
+        if (!restoreMetadata || restoreMetadata.length === 0) {
+            const query = {
+                query: {
+                    bool: {
+                        filter: [{ term: { 'mountName.keyword': mountName } }, { term: { 'deviceRestoreStatus.keyword': 'ONGOING' } }]
                     }
                 }
+            };
+            restoreMetadata = await exports.getRestoreMetadataEs(query);
+            if (restoreMetadata) {
+                if (Array.isArray(restoreMetadata) && restoreMetadata.length > 0) {
+                    this.restoreMetadataList.push(...restoreMetadata);
+                } else if (typeof restoreMetadata === 'object') {
+                    this.restoreMetadataList.push(restoreMetadata);
+                }
             }
-            if (restoreMetadata) return restoreMetadata;
-            else undefined;
         }
+        if (Array.isArray(restoreMetadata)) {
+            return restoreMetadata.length > 0 ? restoreMetadata : undefined;
+        }
+        return restoreMetadata || undefined;
     }
 
     async getRestoreMetadataOfJobId(restoreJobId) {
-        if (this.restoreMetadataList.length > 0) {
-            let restoreMetadata = this.restoreMetadataList.find(d => (d.restoreJobId == restoreJobId));
-            if (!restoreMetadata) {
-                const query = { term: { 'restoreJobId.keyword': restoreJobId } };
-                restoreMetadata = await exports.getRestoreMetadataEs(query);
-                if (restoreMetadata) this.restoreMetadataList.push(restoreMetadata);
-            }
-            if (restoreMetadata) return restoreMetadata;
-            else undefined;
-        }
+        return this._findOrFetchRestoreMetadata(restoreJobId);
     }
 
     removeDeviceMetadataFromList(restoreJobId) {
@@ -171,6 +125,7 @@ exports.createOrUpdateRestoreJobEs = async function (body) {
     const result = await client.index({
       index: indexAlias,
       id: body.restoreJobId,
+      refresh: 'wait_for',
       body: body
     });
     return (result.body ?? result)._id;

@@ -2,10 +2,12 @@
 const executionAndTraceService = require('onf-core-model-ap/applicationPattern/services/ExecutionAndTraceService');
 const { ES_UUID_SUFFIX, getEsContext } = require('./ElasticsearchPreparation');
 const HttpServerInterface = require('onf-core-model-ap/applicationPattern/onfModel/models/layerProtocols/HttpServerInterface');
+const crypto = require('crypto');
 
 class TransactionMetadata {
     constructor() {
         this.restoreTransactionMap = new Map();
+        this.sentRestoreTransactionIds = new Set();
         this.jobMap = new Map();     // jobId -> jobContext
         this.vendorMap = new Map();  // `${jobId}:${vendor}` -> vendorContext
         this.deviceMap = new Map();  // `${jobId}:${mountName}` -> deviceContext
@@ -231,20 +233,64 @@ transactionMetadata.sendRestoreTransactionDataToEatl = async function (restoreJo
     const MAX_ATTEMPT = 3;
     let attempt = 0;
     try {
+        if (this.sentRestoreTransactionIds.has(restoreJobId)) {
+            return;
+        }
         while (attempt < MAX_ATTEMPT) {
             attempt++
             let metadata = await this.getRestoreTransactionRecord(restoreJobId);
-            if (!metadata) {
+            let esDoc = null;
+            try {
+                const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.RESTORE);
+                const doc = await client.get({ index: indexAlias, id: restoreJobId });
+                esDoc = (doc?.body ?? doc)?._source || null;
+            } catch (esErr) {
+                // Job may not exist in ES or ES lookup failed; fall back to in-memory metadata
+            }
+
+            if (!metadata && !esDoc) {
                 console.warn(`No metadata found for restoreJobId ${restoreJobId}`);
                 return;
             }
-            const { headers, body, log } = metadata;
+
+            const appName = await HttpServerInterface.getApplicationNameAsync().catch(() => 'BackupAndRestoreTool');
+            const headers = metadata?.headers || {};
+            const safeHeaders = {
+                xCorrelator: headers.xCorrelator || crypto.randomUUID(),
+                traceIndicator: headers.traceIndicator || '1',
+                user: headers.user || appName || 'BackupAndRestoreTool',
+                originator: headers.originator || appName || 'BackupAndRestoreTool'
+            };
+
+            const body = { ...(metadata?.body || {}), ...(esDoc || {}) };
             body.deviceRestoreStatus = "FAILED";
-            body.endTime = new Date().toISOString();
-            let response = await executionAndTraceService.recordServiceRequest(headers.xCorrelator, headers.traceIndicator, headers.user, headers.originator,
-                "restore-failure-transaction", 500, body, log);
+            if (!body.errorMessage && (metadata?.body?.errorMessage || esDoc?.errorMessage)) {
+                body.errorMessage = metadata?.body?.errorMessage || esDoc?.errorMessage;
+            } else if (metadata?.body?.errorMessage) {
+                body.errorMessage = metadata.body.errorMessage;
+            }
+            body.endTime = esDoc?.endTime || metadata?.body?.endTime || new Date().toISOString();
+
+            const log = Array.isArray(metadata?.log) && metadata.log.length > 0
+                ? metadata.log
+                : [{
+                    message: body.errorMessage || "Restore Failed!",
+                    timestamp: body.endTime
+                }];
+
+            let response = await executionAndTraceService.recordServiceRequest(
+                safeHeaders.xCorrelator,
+                safeHeaders.traceIndicator,
+                safeHeaders.user,
+                safeHeaders.originator,
+                "restore-failure-transaction",
+                500,
+                body,
+                log
+            );
 
             if (response) {
+                this.sentRestoreTransactionIds.add(restoreJobId);
                 await this.removeRestoreTransactionRecord(restoreJobId);
                 return;
             }

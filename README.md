@@ -1,4 +1,4 @@
-# _BackupAndRestore
+# BackupAndRestoreTool
 
 The system periodically creates configuration backups for network devices and stores them in the database, enabling quick recovery in case of failures, misconfigurations, or disasters. It also provides features like backup scheduling, retention policies (e.g., storing the last few backups).
 The restore process allows operators to revert a device to its last known good configuration, but it is typically service-affecting and performed on a single device at a time to minimize risk.

@@ -178,12 +178,6 @@ exports.executeRestoreJob = async function (serverDetails, body) {
     // trigger odl request
     const apiKey = await backupService.fetchODLAPIKey();
     if (!apiKey) {
-      let log = {
-        message: `Failed to fetch ODL API key!`,
-        timestamp: new Date().toISOString(),
-      };
-      await transactionMetadata.updateRestoreTransaction(body.restoreJobId, { log: log });
-      await transactionMetadata.sendRestoreTransactionDataToEatl(body.restoreJobId);
       throw new Error("Failed to fetch ODL API key");
     }
 
@@ -210,24 +204,33 @@ exports.executeRestoreJob = async function (serverDetails, body) {
           errorMessage = "Device disconnected";
         }
       }
-      await restoreNotificationProcessor.processFailureRestore(body.restoreJobId, `PERFORM_RESTORE: ${errorMessage}`);
+      const prefixedError = `PERFORM_RESTORE: ${errorMessage}`;
+      await restoreNotificationProcessor.processFailureRestore(body.restoreJobId, prefixedError);
 
       let log = {
-        message: `Restore Initiation Failed with response code ${odlResponse.status}!`,
+        message: `Restore Initiation Failed with response code ${odlResponse?.status}!`,
         timestamp: new Date().toISOString(),
         errorMessage: errorMessage
       };
-      await transactionMetadata.updateRestoreTransaction(body.restoreJobId, { log: log });
+      await transactionMetadata.updateRestoreTransaction(body.restoreJobId, {
+        body: { errorMessage: prefixedError },
+        log: log
+      });
       await transactionMetadata.sendRestoreTransactionDataToEatl(body.restoreJobId);
     }
   } catch (error) {
     //log = { "step4": `Restore Initiation Failure! - ${error}` };
+    const prefixedError = `PERFORM_RESTORE: ${error.message}`;
+    await restoreNotificationProcessor.processFailureRestore(body.restoreJobId, prefixedError);
     let log = {
       message: `Restore Initiation Failed with error!`,
       timestamp: new Date().toISOString(),
       errorMessage: error.message
     };
-    await transactionMetadata.updateRestoreTransaction(body.restoreJobId, { log: log });
+    await transactionMetadata.updateRestoreTransaction(body.restoreJobId, {
+      body: { errorMessage: prefixedError },
+      log: log
+    });
     await transactionMetadata.sendRestoreTransactionDataToEatl(body.restoreJobId);
     console.log(error);
   }
@@ -298,7 +301,6 @@ exports.transferFileFromSftpServerToMediator = async function (destinationServer
       errorMessage: err.message
     };
     await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-    await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
     throw err;
   } finally {
     sftpSource.end();

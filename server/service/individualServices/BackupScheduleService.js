@@ -199,6 +199,8 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
       return;
     }
     let filteredArray;
+    let skippedDevices = [];
+
     if (rerunNes.length == 0) {
       const deDuplicationInHrs = await utility.getIntegerProfileInstanceValue("filterDuplicateDevicesInHrs");
       const completedToRemove = await exports.listAllExecutedNesOrIds({
@@ -211,40 +213,77 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
         neStates: ["ONGOING", "IDLE"]
       }) || [];
 
-      // Merge all to remove
-      const neToRemove = new Set([
-        ...completedToRemove.map(x => x.mountName),
-        ...activeToRemove.map(x => x.mountName)
-      ]);
+      const recentlyCompleted = new Set(completedToRemove.map(device => device.mountName));
+      const alreadyActive = new Set(activeToRemove.map(device => device.mountName));
 
-      // Final filtered array
-      filteredArray = filteredDeviceList.filter(
-        item => item && !neToRemove.has(item["mount-name"])
-      );
-      jobBody.totalDevices = filteredArray.length
+      filteredArray = [];
+
+      for(const device of filteredDeviceList){
+        const mountName = device?.['mount-name'];
+        if(!mountName){
+          throw new Error("Device metadata is missing mount-name");
+        }
+        let reasonCode;
+        let message;
+
+        if(alreadyActive.has(mountName)){
+          reasonCode = "BACKUP_ALREADY_ACTIVE";
+          message = "Another backup is already running or queued.";
+        }else if(recentlyCompleted.has(mountName)){
+          reasonCode = "RECENT_BACKUP_COMPLETED";
+          message = `A previous backup completed within the configured ${deDuplicationInHrs}-hour window.`;
+        }
+
+        if(reasonCode){
+          skippedDevices.push({
+            mountName,
+            vendor: device.vendor,
+            model: device["device-type"],
+            reasonCode,
+            message
+          });
+        }else {
+          filteredArray.push(device);
+        }
+      }
+
+      Object.assign(jobBody, {
+        // Preserve the existing watcher's executable-device count.
+        totalDevices: filteredArray.length,
+        selectedDevices: filteredDeviceList.length,
+        skippedDeviceCount: skippedDevices.length,
+        skippedDevices
+      })
+
       await exports.updateJobAndNes(ES_UUID_SUFFIX.JOB, jobId, jobBody);
     } else {
       filteredArray = rerunNes;
     }
 
-    if (filteredArray && filteredArray.length === 0) {
-      console.warn("No devices left after deduplication");
-      await exports.updateJobAndNes(
-        ES_UUID_SUFFIX.JOB,
-        jobId,
-        { status: "SUCCEEDED" }
-      )
-      let backupBody = {
-        "status": "SCHEDULED"
-      }
-      if (scheduleBody.frequency === "ONCE") {
-        backupBody.status = "COMPLETED"
-      }
+    if (filteredArray && filteredArray.length === 0 
+      && skippedDevices.length > 0) {
+      
+      const timestamp = DateTime.now().toUTC().toISO();
+      await exports.updateJobAndNes(ES_UUID_SUFFIX.JOB,
+        jobId,{
+          status: "SKIPPED",
+          statusMessage: "No backup was started because all selected devices were excluded by duplicate-backup checks.",
+          totalDevices: 0,
+          selectedDevices: filteredDeviceList.length,
+          skippedDeviceCount: skippedDevices.length,
+          skippedDevices,
+          endTime: timestamp,
+          jobUpdatedTime: timestamp
+        });
+
       await exports.updateJobAndNes(
         ES_UUID_SUFFIX.BACKUP,
         scheduleBody.scheduleId,
-        backupBody)
-      await transactionMetadata.removeBackupMetadata("JOB", jobId); // no device to process in job.
+        {
+          status: scheduleBody.frequency === "ONCE" ? "COMPLETED" : "SCHEDULED"
+        });
+      // Intentional skip is not a backup-failure transaction.
+      await transactionMetadata.removeBackupMetadata("JOB", jobId);
       return;
     }
 
@@ -267,12 +306,16 @@ exports.createJobNesExecution = async function (jobId, scheduleBody, rerunNes = 
         stage: "JOB"
       }
     });
-    let isRecovery = false;
-    await exports.processDevicesByVendor(filteredArray, serverDetails, scheduleBody, jobId, headers);
-    if (rerunNes.length > 0) {
-      isRecovery = true;
-    }
+    const isRecovery = rerunNes.length > 0;
+    // Register the status watcher before dispatching devices to every vendor.
+    // processDevicesByVendor dispatches vendors sequentially, and each vendor's
+    // initial batch involves several blocking round trips (ES writes, SFTP
+    // mkdir), so awaiting it first would delay registration of the watcher
+    // that aggregates/persists device counts until the whole multi-vendor
+    // dispatch loop had finished, leaving counts stale while devices from
+    // earlier vendors are already executing or completing.
     await exports.ensureJobStatusWatcher(jobId, jobStatus, isRecovery);
+    await exports.processDevicesByVendor(filteredArray, serverDetails, scheduleBody, jobId, headers);
   } catch (error) {
     console.error("Unexpected error in createJobNesExecution:", error);
     await transactionMetadata.updateBackupJob(jobId, {
@@ -464,107 +507,112 @@ exports.processDevicesByVendor = async function (filteredArray, serverDetails, s
     (groups[device.vendor] = groups[device.vendor] || []).push(device);
     return groups;
   }, {});
-  let counter = 0;
-  let deviceLength = filteredArray.length;
-  for (const [vendor, devices] of Object.entries(groupedByVendor)) {
+
+  const vendors = Object.entries(groupedByVendor);
+
+  console.log(`Total vendors to process in parallel: ${vendors.length}`);
+  vendors.forEach(([vendor, devices]) => {
     console.log(`Vendor: ${vendor}, Devices count: ${devices.length}`);
-    counter++;
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Vendor processing Initiated`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
+  });
 
-    let vendorServerDetails;
+  const vendorPromises = vendors.map(async ([vendor, devices]) => {
     try {
-      vendorServerDetails = vendor.toLowerCase() === "huawei"
-        ? serverDetails
-        : await exports.getServerDetailsForEricssonAndSIAE(vendor);
-      vendorServerDetails["destinationServerName"] = serverDetails["server-name"];
-    } catch (err) {
+      console.log(`Starting parallel processing for vendor: ${vendor}`);
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Could not formulate server details`,
+          message: `Vendor processing Initiated`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      console.error(`Error fetching server details for vendor ${vendor}:`, err.message);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Server details forumlation success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
 
-    let fileNameExtension;
-    try {
-      fileNameExtension = await exports.getFileNameExtension(vendor);
-    } catch (err) {
-      console.error("Invalid fileNameExtension for vendor:", vendor, err.message);
+      let vendorServerDetails;
+      try {
+        vendorServerDetails = vendor.toLowerCase() === "huawei"
+          ? serverDetails
+          : await exports.getServerDetailsForEricssonAndSIAE(vendor);
+        vendorServerDetails["destinationServerName"] = serverDetails["server-name"];
+      } catch (err) {
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Could not formulate server details`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        console.error(`Error fetching server details for vendor ${vendor}:`, err.message);
+        throw err;
+      }
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Invalid fileNameExtension`,
+          message: `Server details forumlation success`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `fileNameExtension retrieval success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
-      }
-    });
 
-    let host, port, baseDir;
-    try {
-      ({ host, port, baseDir } = await exports.parseSftpUri(vendorServerDetails["destination-url"]));
-    } catch (err) {
-      console.error("Invalid destination URL for vendor:", vendor, err.message);
+      let fileNameExtension;
+      try {
+        fileNameExtension = await exports.getFileNameExtension(vendor);
+      } catch (err) {
+        console.error("Invalid fileNameExtension for vendor:", vendor, err.message);
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Invalid fileNameExtension`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        throw err;
+      }
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
         log: {
-          message: `Invalid destination URL`,
+          message: `fileNameExtension retrieval success`,
           timestamp: new Date().toISOString(),
-          errorMessage: err.message,
           stage: "VENDOR"
         }
       });
-      let transactionId = transactionMetadata.getKey(jobId, vendor);
-      await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
-    }
-    await transactionMetadata.updateBackupVendor(jobId, vendor, {
-      log: {
-        message: `Destination URL formulation success`,
-        timestamp: new Date().toISOString(),
-        stage: "VENDOR"
+
+      let host, port, baseDir;
+      try {
+        ({ host, port, baseDir } = await exports.parseSftpUri(vendorServerDetails["destination-url"]));
+      } catch (err) {
+        console.error("Invalid destination URL for vendor:", vendor, err.message);
+        await transactionMetadata.updateBackupVendor(jobId, vendor, {
+          log: {
+            message: `Invalid destination URL`,
+            timestamp: new Date().toISOString(),
+            errorMessage: err.message,
+            stage: "VENDOR"
+          }
+        });
+        let transactionId = transactionMetadata.getKey(jobId, vendor);
+        await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
+        throw err;
       }
-    });
+      await transactionMetadata.updateBackupVendor(jobId, vendor, {
+        log: {
+          message: `Destination URL formulation success`,
+          timestamp: new Date().toISOString(),
+          stage: "VENDOR"
+        }
+      });
 
+      const sftpConfig = {
+        host,
+        port,
+        username: vendorServerDetails["username-at-file-server"],
+        password: vendorServerDetails["password-at-file-server"]
+      };
 
-    const sftpConfig = {
-      host,
-      port,
-      username: vendorServerDetails["username-at-file-server"],
-      password: vendorServerDetails["password-at-file-server"]
-    };
-
-    try {
       await exports.scheduleDeviceJobs(devices, vendor, jobId, baseDir, vendorServerDetails, scheduleBody, sftpConfig, headers, fileNameExtension);
+      console.log(`Completed parallel processing for vendor: ${vendor}`);
     } catch (err) {
       console.error(`Vendor processing failed for ${vendor}:`, err.message);
       await transactionMetadata.updateBackupVendor(jobId, vendor, {
@@ -577,12 +625,16 @@ exports.processDevicesByVendor = async function (filteredArray, serverDetails, s
       });
       let transactionId = transactionMetadata.getKey(jobId, vendor);
       await transactionMetadata.sendBackupTransactionDataToEatl("VENDOR", transactionId);
-      continue;
+    }
+  });
 
-    }
-    if (counter == deviceLength) {
-      await transactionMetadata.removeBackupMetadata("JOB", jobId);
-    }
+  try {
+    await Promise.all(vendorPromises);
+    console.log(`All vendors processed successfully`);
+  } catch (err) {
+    console.error(`Error during parallel vendor processing:`, err.message);
+  } finally {
+    await transactionMetadata.removeBackupMetadata("JOB", jobId);
   }
 }
 
@@ -623,32 +675,32 @@ exports.getFileNameExtension = async function (vendor) {
   }
 };
 
-exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause) {
+exports.recordPreExecutionFailure = async function (jobId, vendor, devices, cause) {
   const job = await exports.getJobDoc(jobId);
-  if(!job){
+  if (!job) {
     throw new Error(`Backup job not found: ${jobId}`);
   }
 
-  if(job.status === "ABORTED"){
+  if (job.status === "ABORTED") {
     return;
   }
 
-  const {client, indexAlias} = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
+  const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
   const timestamp = DateTime.now().toUTC().toISO();
   const reason = `Mediator connection failed for ${vendor}:` + (cause?.message || "Unknown connection error");
-  
+
   // Validate all identifiers before writing any records.
   const devicesByName = new Map();
-  for(const device of devices){
+  for (const device of devices) {
     const mountName = device?.["mount-name"];
-    if(typeof mountName !== "string" || !mountName.trim()){
+    if (typeof mountName !== "string" || !mountName.trim()) {
       throw new Error(`Cannot record backup failure: missing mount-name for ${vendor}`);
     }
 
     devicesByName.set(mountName, device);
   }
 
-  for(const [mountName, device] of devicesByName){
+  for (const [mountName, device] of devicesByName) {
     const failure = {
       deviceBackupStatus: "FAILED",
       retryEligible: true,
@@ -661,8 +713,8 @@ exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause
       id: `${jobId}-${mountName}`,
       retry_on_conflict: 3,
       refresh: "wait_for",
-      body:{
-        script:{
+      body: {
+        script: {
           lang: "painless",
           source: `
             if (
@@ -674,7 +726,7 @@ exports.recordPreExecutionFailure = async function(jobId, vendor, devices, cause
               ctx.op = 'noop'
             }
           `,
-          params: {failure}
+          params: { failure }
         },
 
         // Create a failure record when connection failed
@@ -706,8 +758,11 @@ exports.scheduleDeviceJobs = async function (
   headers,
   fileNameExtension
 ) {
+  const startTime = Date.now();
+  const vendorLabel = `[${vendor.toUpperCase()}]`;
+
   let batchSize = await utility.getIntegerProfileInstanceValue("backupBatchExecutionCount");
-  if (vendor.toLowerCase() === "huawei" || scheduleBody.isRetry) {
+  if (scheduleBody.isRetry) {
     batchSize = 1;
   }
   const staggerMs = 2000;
@@ -715,9 +770,19 @@ exports.scheduleDeviceJobs = async function (
   let active = 0;
   let index = 0;
 
+  // ✅ Added: Vendor-specific startup logging
+  console.log(`${vendorLabel} Starting device scheduling, Retry is: ${scheduleBody.isRetry}`);
+  console.log(`${vendorLabel} - Total devices to process: ${devices.length}`);
+  console.log(`${vendorLabel} - Batch size: ${batchSize}`);
+  console.log(`${vendorLabel} - SFTP target: ${sftpConfig.host}:${sftpConfig.port}`);
+  console.log(`${vendorLabel} - Base directory: ${baseDir}`);
   const sftp = new Client();
+
+  // ✅ Added: SFTP connection logging
   try {
+    console.log(`${vendorLabel} Connecting to SFTP server...`);
     await sftp.connect(sftpConfig);
+    console.log(`${vendorLabel} ✓ SFTP connection successful`);
   } catch (connectionError) {
     try {
       await exports.recordPreExecutionFailure(
@@ -743,23 +808,37 @@ exports.scheduleDeviceJobs = async function (
 
     const job = await exports.getJobDoc(jobId);
     if (job.status === "ABORTED") {
+      console.log(`${vendorLabel} Job aborted, stopping device scheduling`);
       return;
     }
 
     if (index >= devices.length) {
+      console.log(`${vendorLabel} All devices in queue processed (index=${index}/${devices.length})`);
       if (active === 0) {
+        console.log(`${vendorLabel} No active devices, closing SFTP connection`);
         await sftp.end();
+        const endTime = Date.now();
+        const actualDuration = (endTime - startTime) / 1000;
+        console.log(`${vendorLabel} ✓ All devices processed. Duration: ${actualDuration} seconds`);
       }
       return;
     }
 
-    if (active >= batchSize) return;
+    if (active >= batchSize) {
+      console.log(`${vendorLabel} Batch full (active=${active}/${batchSize}), waiting for slot...`);
+      return;
+    }
 
     const i = index++;
     const device = devices[i];
     const neId = device["mount-name"];
     const taskId = `${jobId}-${neId}`;
-    if (!neId) return next();
+    if (!neId) {
+      console.warn(`${vendorLabel} Device ${i} has no mount-name, skipping`);
+      return next();
+    }
+
+    console.log(`${vendorLabel} [${i + 1}/${devices.length}] Scheduling device: ${neId}`);
 
     if (!scheduleBody.isRetry) {
       await exports.createJobWithNesEs(
@@ -904,6 +983,8 @@ exports.scheduleDeviceJobs = async function (
           odlRequestBody,
           serverDetails,
           headers,
+          baseDir,
+          sftp,
           scheduleBody.isRetry
         );
       } catch (err) {
@@ -925,8 +1006,14 @@ exports.scheduleDeviceJobs = async function (
     //next();
   }
 
-  for (let i = 0; i < Math.min(batchSize, devices.length); i++) {
-    await next();
+  try {
+    for (let i = 0; i < Math.min(batchSize, devices.length); i++) {
+      await next();
+    }
+    console.log(`${vendorLabel} ✓ All devices scheduled successfully`);
+  } finally {
+    console.log(`${vendorLabel} Disconnecting SFTP...`);
+    // Note: sftp.end() is called in next() when index >= devices.length
   }
 }
 
@@ -1001,7 +1088,7 @@ async function executeDeviceBackup(jobId, neId, taskId, device, vendor, odlReque
       headers,
       neId
     );
-    
+
     if (odlResponse?.data && !odlResponse.data.errors) {
       console.log(`Backup triggered for ${neId}, waiting for notifications...`);
       if (!isRetry) {
@@ -1090,18 +1177,18 @@ async function handleBackupFailure(taskId, odlResponse, connectionStatus) {
   const errorDetails = errors?.error;
   const firstError = Array.isArray(errorDetails) ? errorDetails[0] : errorDetails;
   const odlMessage = firstError?.["error-message"]
-  
+
   let errorMessage = "";
-  
-  if(odlMessage){
+
+  if (odlMessage) {
     errorMessage = odlMessage;
-  }else if(Number.isInteger(status) && status > 0){
+  } else if (Number.isInteger(status) && status > 0) {
     errorMessage = `ODL backup trigger failed: HTTP ${status} ` + (odlResponse?.statusText ? `${odlResponse.statusText}` : "")
-  }else {
+  } else {
     errorMessage = "ODL backup trigger returned no usable HTTP response"
   }
 
-  if(odlMessage === "Mount point doesn't exist"){
+  if (odlMessage === "Mount point doesn't exist") {
     connectionStatus = "disconnected"
   }
 
@@ -1247,13 +1334,11 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
           const jobDoc = await exports.getJobDoc(jobId);
           const isAbortedJob = jobDoc?.status === "ABORTED";
 
-          const query = { term: { "jobId.keyword": `${jobId}` } };
-          const aggsBody = {
-            terms: { field: "deviceBackupStatus.keyword", size: 20 },
-            aggs: { max_date: { max: { field: "endTime" } } }
-          };
-
-          const { allStatuses } = await exports.aggJobNes(query, aggsBody);
+          // Single aggregation query replaces the former separate
+          // aggJobNes() + listAllExecutedNesOrIds({ jobId }) calls:
+          // status counts (with max endTime per status) and the list of
+          // ONGOING mounts are now returned by one ES request.
+          const { allStatuses, ongoingMounts } = await exports.getJobNesProgress(jobId);
           const statuses = (allStatuses || []).map(x => x.key);
 
           const succ =
@@ -1291,9 +1376,6 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
             progressScript
           );
 
-          const ongoingMounts =
-            (await exports.listAllExecutedNesOrIds({ jobId })) || [];
-
           for (const mount of ongoingMounts) {
             if (!mount.startTime) continue;
 
@@ -1323,7 +1405,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
 
                 const timestamp = DateTime.now().toUTC().toISO();
                 const reason = `Backup timeout verification failed : ${(error?.message || "no valid backup could be verified.")}`
-                
+
                 await exports.updateJobAndNes(
                   ES_UUID_SUFFIX.JOB_WITH_NES,
                   `${jobId}-${mount.mountName}`,
@@ -1334,7 +1416,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
                     errorMessage: reason
                   }
                 );
-                
+
                 // Status persistence alone does not create a transaction log.
                 await transactionMetadata.updateBackupDevice(jobId, mount.vendor, mount.mountName, {
                   log: {
@@ -1383,12 +1465,12 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
               jobId,
               { status: updateStatus, endTime: endTime },
             );
-              
+
             if (!upd?._source?.scheduleId) {
               throw new Error(`Job update did not return scheduledId for job ${jobId}`);
             }
 
-             
+
             const schedScript =
               `if (ctx._source.frequency == 'ONCE' && ctx._source.status != 'COMPLETED') {` +
               `ctx._source.status = 'COMPLETED';` +
@@ -1408,11 +1490,11 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
               null,
               schedScript
             );
-           if(!scheduleUpdate){
+            if (!scheduleUpdate) {
               throw new Error(`Schedule update failed for job ${jobId}`);
-           }
+            }
 
-           completed = true;
+            completed = true;
 
           }
 
@@ -1421,7 +1503,7 @@ exports.ensureJobStatusWatcher = async function (jobId, jobStatus = null, isReco
         }
 
         if (!completed) {
-          await utility.delay(2 * 60 * 1000);
+          await utility.delay(60 * 1000);
         }
       }
     }
@@ -1462,7 +1544,7 @@ exports.updateJobAndNes = async function (endPartOfUUID, docId, body, script = n
     }
     return { statusCode: updateResp.statusCode, _source: responseSource };
   } catch (error) {
-    console.error(`Failed to update backup document: ${docId}`,error.message);
+    console.error(`Failed to update backup document: ${docId}`, error.message);
     throw new Error({ statusCode: error.statusCode || 500, _source: null, error: error });
   }
 }
@@ -1673,6 +1755,64 @@ exports.aggJobNes = async function (query, agg, size = 0) {
   }
 }
 
+// Combines, in a single ES request against the JOB_WITH_NES index, what used
+// to be two separate queries: the per-status doc_count/max(endTime)
+// aggregation (previously done via aggJobNes) and the lookup of ONGOING
+// mounts for the job (previously done via listAllExecutedNesOrIds({ jobId })).
+// The ONGOING mounts are retrieved via a filter + top_hits sub-aggregation
+// instead of a plain query, since the status buckets already require the
+// full, unfiltered jobId query to be computed.
+exports.getJobNesProgress = async function (jobId) {
+  try {
+    const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
+    const searchReq = {
+      size: 0,
+      index: indexAlias,
+      body: {
+        query: { term: { "jobId.keyword": String(jobId) } },
+        aggs: {
+          agg_by_status: {
+            terms: { field: "deviceBackupStatus.keyword", size: 20 },
+            aggs: { max_date: { max: { field: "endTime" } } }
+          },
+          ongoing_mounts: {
+            filter: { term: { "deviceBackupStatus.keyword": "ONGOING" } },
+            aggs: {
+              docs: { top_hits: { size: 100 } }
+            }
+          }
+        }
+      }
+    };
+
+    const resp = await client.search(searchReq);
+    const aggregations = resp.body?.aggregations;
+    const buckets = aggregations?.agg_by_status?.buckets || [];
+
+    const allStatuses = buckets.map(({ key, doc_count }) => ({ key, doc_count }));
+    const maxDate = ((a) => (a.length ? new Date(Math.max(...a)) : null))(
+      buckets
+        .map((b) => b?.max_date)
+        .map((m) =>
+          Number.isFinite(m?.value)
+            ? m.value
+            : m?.value_as_string?.trim?.()
+              ? new Date(m.value_as_string).getTime()
+              : NaN
+        )
+        .filter(Number.isFinite)
+    );
+
+    const ongoingHits = aggregations?.ongoing_mounts?.docs?.hits?.hits || [];
+    const ongoingMounts = ongoingHits.map(item => item._source ? item._source : item._id);
+
+    return { allStatuses, maxDate, ongoingMounts };
+  } catch (error) {
+    console.log(error);
+    return { allStatuses: [], maxDate: null, ongoingMounts: [] };
+  }
+}
+
 // ---------- Helpers ----------
 exports.getScheduleDoc = async function (scheduleId) {
   const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.BACKUP);
@@ -1737,8 +1877,8 @@ exports.getServerDetailsForEricssonAndSIAE = async function (vendor) {
         "ssh-key": serverSshKey
       }
     }
-  } catch (err) { 
-    console.error(`Failed to read mediator configuation for ${vendor} : `, err.message); 
+  } catch (err) {
+    console.error(`Failed to read mediator configuation for ${vendor} : `, err.message);
     throw err;
   }
 }

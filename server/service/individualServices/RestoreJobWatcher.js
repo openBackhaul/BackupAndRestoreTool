@@ -1,5 +1,7 @@
 const { ES_UUID_SUFFIX, getEsContext } = require('./ElasticsearchPreparation');
 const transactionMetadata = require('./TransactionMetadata');
+const restoreMetadataList = require('./RestoreMetadataList');
+const restoreNotificationProcessor = require('./RestoreNotificationProcessor');
 const utility = require("./utility");
 
 class RestoreJobWatcher {
@@ -24,18 +26,20 @@ class RestoreJobWatcher {
         this.devices.delete(jobId);
     }
 
-    markFailedES(jobId) {
-        this.client.update({
+    async markFailedES(jobId, errorMessage = `Timed out: did not complete within ${this.restoreTimeOut}h`, endTime = new Date().toISOString()) {
+        await this.client.update({
             index: this.index,
             id: `${jobId}`, // assuming doc ID is jobId-mountName
+            refresh: 'wait_for',
             body: {
                 doc: {
                     deviceRestoreStatus: "FAILED",
-                    errorMessage: `Timed out: did not complete within ${this.restoreTimeOut}h`,
-                    endTime: new Date().toISOString()
+                    errorMessage,
+                    endTime
                 }
             }
         });
+        return { errorMessage, endTime };
     }
 
     async getJobRecord(jobIdList) {
@@ -80,14 +84,29 @@ class RestoreJobWatcher {
                     const elapsed = Date.now() - new Date(startTime).getTime();
                     let timeout = this.restoreTimeOut * 60 * 60 * 1000;
                     if (elapsed > timeout) {
-                        console.warn(`Mount ${mountName} exceeded ${this.restoreTimout} hours, marking as FAILED`);
-                        this.markFailedES(restoreJobId);
-                        let log = {
-                            message: "Restore Job Timeout!",
-                            timestamp: new Date().toISOString()
-                        };
-                        await transactionMetadata.updateRestoreTransaction(restoreJobId, { log: log });
-                        await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+                        console.warn(`Mount ${mountName} exceeded ${this.restoreTimeOut} hours, marking as FAILED`);
+                        try {
+                            const { errorMessage, endTime } = await this.markFailedES(restoreJobId);
+                            restoreMetadataList.removeDeviceMetadataFromList(restoreJobId);
+                            await restoreNotificationProcessor.updateNeSummaryFailed(restoreJob, mountName, endTime);
+                            let log = {
+                                message: "Restore Job Timeout!",
+                                timestamp: endTime,
+                                errorMessage
+                            };
+                            await transactionMetadata.updateRestoreTransaction(restoreJobId, {
+                                body: {
+                                    ...restoreJob,
+                                    deviceRestoreStatus: "FAILED",
+                                    errorMessage,
+                                    endTime
+                                },
+                                log: log
+                            });
+                            await transactionMetadata.sendRestoreTransactionDataToEatl(restoreJobId);
+                        } catch (jobErr) {
+                            console.error(`Failed to mark timed out restoreJobId ${restoreJobId} as FAILED:`, jobErr);
+                        }
                     }
                 }
                 console.log("Devices still being watched:");

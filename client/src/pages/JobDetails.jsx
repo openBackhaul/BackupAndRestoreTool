@@ -343,14 +343,18 @@ export default function JobDetails() {
                 <strong>{JobDetails?.['succeeded-devices'] || 0}</strong>
               </div>
               <div className="col-md-2">
-                <small className="text-muted d-block">Failed</small>
-                <strong>{JobDetails?.['failed-devices'] || 0}</strong>
+                <small className="text-muted d-block">Skipped</small>
+                <strong>{JobDetails?.["skipped-device-count"] || 0}</strong>
               </div>
               <div className="col-md-2">
                 <small className="text-muted d-block">Aborted</small>
                 <strong>{JobDetails?.['aborted-devices'] || 0}</strong>
               </div>
-              <div className="col-md-2">
+              <div className="col-md-1">
+                <small className="text-muted d-block">Failed</small>
+                <strong>{JobDetails?.['failed-devices'] || 0}</strong>
+              </div>
+              <div className="col-md-1">
                   <small className="text-muted d-block">Idle</small>
                   <strong>{JobDetails?.['idle-devices'] || 0}</strong>
               </div>
@@ -359,6 +363,27 @@ export default function JobDetails() {
                 <strong>{JobDetails?.['ongoing-devices'] || 0}</strong>
               </div>
             </div>
+            
+            {JobDetails?.status === "SKIPPED" && (
+              <div className="alert alert-info mt-3" role="status">
+                <strong>Backup skipped.</strong>
+                {JobDetails["status-message"] || "All selected devices were excluded by duplicate-backup checks."}
+              </div>
+            )}
+
+            {Array.isArray(JobDetails?.["skipped-devices"]) && JobDetails["skipped-devices"].length > 0 && (
+              <div className="mt-3">
+                <h6>Skipped Devices ({JobDetails["skipped-devices"].length})</h6>
+                <ul className="mb-0">
+                  {JobDetails["skipped-devices"].map(device => (
+                    <li key={device["mount-name"]}>
+                      <strong>{device["mount-name"]}</strong> : 
+                      {device.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             </>
             )}
           </div>

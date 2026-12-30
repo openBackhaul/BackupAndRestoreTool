@@ -9,20 +9,31 @@ import { useAlert } from "../hooks/useAlert";
 
 const STORAGE_KEY = "configured_server_data";
 
+const INITIAL_NEW_SERVER_DATA = {
+  serverName: "",
+  "destination-url": "",
+  "username-at-file-server": "",
+  "password-at-file-server": "",
+  "ssh-key": "",
+  "retention-period": "",
+};
+
 export default function ServerConfiguration() {
   const { showAlert, hideAlert, alertState, success, error, warning } =
     useAlert();
   const [selectedServer, setSelectedServer] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newServerData, setNewServerData] = useState({
-    serverName: "",
-    "destination-url": "",
-    "username-at-file-server": "",
-    "password-at-file-server": "",
-    "ssh-key": "",
-    "retention-period": "",
-  });
+  const [newServerData, setNewServerData] = useState(INITIAL_NEW_SERVER_DATA);
+
+  const resetNewServerData = () => {
+    setNewServerData({ ...INITIAL_NEW_SERVER_DATA });
+  };
+
+  const handleCloseCreateModal = () => {
+    setShowCreateModal(false);
+    resetNewServerData();
+  };
   const [formData, setFormData] = useState({
     destination: "",
     username: "",
@@ -369,6 +380,7 @@ export default function ServerConfiguration() {
         <button
           className="btn btn-success"
           onClick={() => {
+            resetNewServerData();
             setSelectedServer(null);
             setShowCreateModal(true);
           }}
@@ -503,7 +515,7 @@ export default function ServerConfiguration() {
 
       <CreateServerModal
         show={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
+        onClose={handleCloseCreateModal}
         newServerData={newServerData}
         setNewServerData={setNewServerData}
         isValidating={isValidating}

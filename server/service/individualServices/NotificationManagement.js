@@ -115,7 +115,7 @@ exports.enrichMessageForEs = async function (notificationType, notificationMessa
           if (extractedValue === configConstants.BACKUP_STATUS_TYPE_COMPLETED) {
             const nowIsoUtc = DateTime.now().toUTC().toISO();
             const completed = await exports.processBackupCompleted(job, mountName, nowIsoUtc);
-            if(completed){
+            if (completed) {
               let key = transactionMetadata.getKey(job.jobId, mountName);
               await transactionMetadata.removeBackupMetadata("DEVICE", key);
             }
@@ -180,11 +180,11 @@ function selectTargetJob(ongoingJobs, notificationTime) {
 exports.processBackupCompleted = async function (job, mountName, nowIsoUtc) {
   try {
     let updatedJob = await handleFileTransfer(job);
-    
+
     console.log(">>> BEFORE verify");
 
     updatedJob = await exports.verifyBackupAndResolveFilename(updatedJob);
-    
+
     console.log(">>> AFTER verify (should NOT appear if verification fails)");
 
     await updateJobStatusCompleted(updatedJob, nowIsoUtc);
@@ -205,7 +205,7 @@ exports.processBackupCompleted = async function (job, mountName, nowIsoUtc) {
     await transactionMetadata.updateBackupDevice(failedJob.jobId, failedJob.vendor, mountName, {
       log: {
         message: `Backup completion processing failed`,
-        errorMessage: err.message, 
+        errorMessage: err.message,
         timestamp: nowIsoUtc,
         stage: "DEVICE"
       }
@@ -221,16 +221,16 @@ exports.processBackupCompleted = async function (job, mountName, nowIsoUtc) {
 }
 
 exports.verifyBackupAndResolveFilename = async function (job, jobDocId) {
-    let jobValue = {};
+  let jobValue = {};
 
   if (!job || typeof job !== "object") {
     throw new Error("Invalid job object for verification");
   }
-  if(Object.keys(job).length === 0 && !jobDocId) {
-      throw new Error("Invalid job object or jobId for verification");
+  if (Object.keys(job).length === 0 && !jobDocId) {
+    throw new Error("Invalid job object or jobId for verification");
   }
 
-  if(jobDocId) {
+  if (jobDocId) {
     jobValue = await backupScheduleService.getJobNeDoc(jobDocId)
   } else {
     jobValue = job
@@ -251,7 +251,7 @@ exports.verifyBackupAndResolveFilename = async function (job, jobDocId) {
     );
   }
 
-  const serverDetails =
+  var serverDetails =
     await backupScheduleService.fetchServerDetails(
       backupFileStoredServerName,
       jobValue.jobId,
@@ -266,20 +266,21 @@ exports.verifyBackupAndResolveFilename = async function (job, jobDocId) {
 
   const fileNameExtension =
     await backupScheduleService.getFileNameExtension(vendor);
-   let relativePath;
-    if(backupFileStoredPath) {
-      relativePath = jobValue.backupFileStoredPath;
+  let relativePath;
+  if (backupFileStoredPath) {
+    relativePath = jobValue.backupFileStoredPath;
+  } else {
+    if (vendor.toLowerCase() === "huawei") {
+      relativePath = `${serverDetails["destination-url"]}/backups/${vendor}_${model}_${mountName}/${jobValue.jobId}`
     } else {
-      if(vendor.toLowerCase() === "huawei") {
+      serverDetails = await backupScheduleService.getServerDetailsForEricssonAndSIAE(vendor);
+      if (vendor.toLowerCase() === "ericsson") {
+        relativePath = `${serverDetails["destination-url"]}/${mountName}/${jobValue.jobId}`
+      } else if (vendor.toLowerCase() === "siae") {
         relativePath = `${serverDetails["destination-url"]}/backups/${vendor}_${model}_${mountName}/${jobValue.jobId}`
-      } else {    
-        let server = await backupScheduleService.getServerDetailsForEricssonAndSIAE(vendor);
-        if(vendor.toLowerCase() === "ericsson") {
-         relativePath = `${server["destination-url"]}/${mountName}/${jobValue.jobId}`
-      } else if(vendor.toLowerCase() === "siae") {
-         relativePath = `${server["destination-url"]}/backups/${vendor}_${model}_${mountName}/${jobValue.jobId}`
-      }}
+      }
     }
+  }
   return await withSftpSession(serverDetails, async (sftp) => {
     const files = await sftp.list(relativePath.replace(/^sftp:\/\/[^/]+\/?/, ""));
 

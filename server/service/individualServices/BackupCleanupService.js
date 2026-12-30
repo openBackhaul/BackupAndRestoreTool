@@ -6,7 +6,11 @@ const schedule = require('node-schedule');
 const SftpClient = require('ssh2-sftp-client');
 const { ES_UUID_SUFFIX, getEsContext } = require('./ElasticsearchPreparation');
 const serverConfigurationService = require('./ServerConfigurationService');
-const { parseSftpUri, ensureDirectoryExists } = require('./BackupScheduleService');
+// Required as a module reference (not destructured) because BackupScheduleService is part of a
+// circular require chain (BackupScheduleService -> NotificationManagement -> BackupCleanupService);
+// destructuring here would capture undefined if this module loads before BackupScheduleService
+// finishes defining its exports.
+const backupScheduleService = require('./BackupScheduleService');
 const { getStringProfileInstanceValue } = require('./utility')
 
 /**
@@ -14,28 +18,28 @@ const { getStringProfileInstanceValue } = require('./utility')
  */
 exports.runBackupCleanupJob = async function () {
   const cronExpression = await buildCronExpression();
-schedule.scheduleJob(cronExpression, async () => {
-  console.log('Starting backup cleanup job...');
-  try {  
-    await deleteExpiredPurgeBackups();
-    await cleanupEmptyBackupJobs();
-    console.log('Backup cleanup job completed successfully.');
-  } catch (err) {
-    console.error('Backup cleanup job failed:', err);
-  }
-   });
+  schedule.scheduleJob(cronExpression, async () => {
+    console.log('Starting backup cleanup job...');
+    try {
+      await deleteExpiredPurgeBackups();
+      await cleanupEmptyBackupJobs();
+      console.log('Backup cleanup job completed successfully.');
+    } catch (err) {
+      console.error('Backup cleanup job failed:', err);
+    }
+  });
 }
 
 /**
  * Move backup file to purge directory
  */
-exports.moveBackupToPurge = async function(backup) {
+exports.moveBackupToPurge = async function (backup) {
   try {
     const serverDetails = await getServerDetails(backup.backupServerName);
     if (!serverDetails) return;
 
-    //const { host, port, baseDir } = await parseSftpUri(serverDetails.destinationUrl);
-    const sourceDetails = await parseSftpUri(backup.backupFilePath);
+    //const { host, port, baseDir } = await backupScheduleService.parseSftpUri(serverDetails.destinationUrl);
+    const sourceDetails = await backupScheduleService.parseSftpUri(backup.backupFilePath);
     const destinationDir = sourceDetails.baseDir.replace('/backups/', '/purge/');
 
     await moveFile(serverDetails, sourceDetails.host, sourceDetails.port, sourceDetails.baseDir, destinationDir);
@@ -56,12 +60,12 @@ async function moveFile(serverDetails, host, port, sourcePath, destPath) {
       username: serverDetails.username,
       password: serverDetails.password
     });
-    await ensureDirectoryExists(destPath, sftp);
+    await backupScheduleService.ensureDirectoryExists(destPath, sftp);
     const files = await sftp.list(sourcePath);
-     for (const file of files) {
+    for (const file of files) {
       if (file.type === '-') { // regular file
         const sourceFile = `${sourcePath}/${file.name}`;
-        const destFile   = `${destPath}/${file.name}`;
+        const destFile = `${destPath}/${file.name}`;
 
         await sftp.rename(sourceFile, destFile);
       }
@@ -93,11 +97,12 @@ async function deleteExpiredPurgeBackups() {
       expiry.setDate(expiry.getDate() + retentionDays);
 
       if (new Date() > expiry) {
-      if(true){
-        await deleteBackupFile(backup);
-        await deleteExecutionMetadataById(`${backup.jobId}-${backup.mountName}`);
+        if (true) {
+          await deleteBackupFile(backup);
+          await deleteExecutionMetadataById(`${backup.jobId}-${backup.mountName}`);
+        }
       }
-    }}
+    }
   } catch (err) {
     console.error('Error deleting expired purge backups:', err.message);
   }
@@ -108,7 +113,7 @@ async function deleteExpiredPurgeBackups() {
  */
 async function deleteBackupFile(backup) {
   try {
-    const pathDetails = await parseSftpUri(backup.backupFileStoredPath);
+    const pathDetails = await backupScheduleService.parseSftpUri(backup.backupFileStoredPath);
     const filePath = pathDetails.baseDir.replace('/backups/', '/purge/');
     await deleteFile(backup.backupFileStoredServerName, filePath);
   } catch (err) {
@@ -152,7 +157,7 @@ async function deleteFile(serverName, filePath) {
     const serverDetails = await getServerDetails(serverName);
     if (!serverDetails) return;
 
-    const { host, port } = await parseSftpUri(serverDetails.destinationUrl);
+    const { host, port } = await backupScheduleService.parseSftpUri(serverDetails.destinationUrl);
     await sftp.connect({
       host,
       port,
@@ -182,7 +187,7 @@ async function cleanupEmptyBackupJobs() {
       const { client, indexAlias } = await getEsContext(ES_UUID_SUFFIX.JOB_WITH_NES);
       const { body: execBody } = await client.search({
         index: indexAlias,
-        body: { query: { term: { "jobId.keyword" : job.jobId } } }
+        body: { query: { term: { "jobId.keyword": job.jobId } } }
       });
 
       if (execBody?.hits?.total?.value === 0) {
@@ -253,4 +258,4 @@ async function buildCronExpression() {
     console.error(`buildCronExpression failed with ${error}`);
     return null;
   }
-};
+}; 
